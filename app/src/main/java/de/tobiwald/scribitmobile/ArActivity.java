@@ -111,6 +111,7 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
     private final Object lock = new Object();
     private final float[] view = new float[16], proj = new float[16], wall = new float[16];
     private boolean wallReady;
+    private volatile boolean outside;
 
     // ---- Wiedergabe ----
     private volatile float time;
@@ -535,12 +536,16 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
         if (state != VIEW || !hasDesign || timeText == null) return;
         double k = timeScale();
         boolean end = time >= total - 0.01f;
-        timeText.setText(end ? dur(total * k) + " Malzeit" : dur(time * k) + " von " + dur(total * k));
-        sizeText.setText(fmt(width / 10, 0) + " \u00d7 " + fmt(width * aspect / 10, 0) + " cm");
-        playBtn.setText(playing ? "Pause" : "Abspielen");
-        speedText.setText("\u00d7" + Math.round(speed));
+        put(timeText, end ? dur(total * k) + " Malzeit" : dur(time * k) + " von " + dur(total * k));
+        put(sizeText, fmt(width / 10, 0) + " \u00d7 " + fmt(width * aspect / 10, 0) + " cm");
+        put(playBtn, playing ? "Pause" : "Abspielen");
+        put(speedText, "\u00d7" + Math.round(speed));
         int p = total > 0 ? Math.round(1000 * time / total) : 1000;
         if (seek.getProgress() != p) seek.setProgress(p);
+    }
+
+    private static void put(TextView t, String s) {
+        if (!s.contentEquals(t.getText())) t.setText(s);
     }
 
     private void setHint(String s) {
@@ -1126,6 +1131,7 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
             else if (r == TrackingFailureReason.INSUFFICIENT_FEATURES) h = "Zu wenig Struktur im Bild. Nimm Möbel, Kanten oder den Boden mit ins Bild.";
             else h = "Handy langsam seitlich bewegen, damit der Raum erkannt wird.";
         } else if (s == LEFT || s == RIGHT) h = ok ? "Wand erkannt" : "Wand wird gesucht. Bei glatten Wänden hilft ein Zettel oder Klebeband am Hakenpunkt.";
+        else if (s == VIEW && hasDesign && outside) h = "Das Motiv ragt aus dem sicheren Bereich. Verschieb es oder mach es kleiner.";
         else if (s == VIEW && hasDesign) h = "Ein Finger verschiebt, zwei Finger ändern Größe und Drehung.";
         else if (s == ROBOT) h = "Kreuz auf die Mitte des Roboters";
         else h = "Haken gesetzt";
@@ -1335,6 +1341,7 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
             y[i] = cy + u * s + v * c;
             if (x[i] < side - 12 || x[i] > anchorMm - side + 12 || y[i] < top - 12 || y[i] > bottom + 12) out = true;
         }
+        outside = out;
         int col = out ? 0xFFFF3B30 : 0xFFFFFFFF;
         float al = out ? .95f : quiet ? .35f : .5f;
         for (int i = 0; i < 4; i++) {

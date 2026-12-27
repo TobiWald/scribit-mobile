@@ -16,9 +16,9 @@ Jeder Push auf `main` baut automatisch eine neue Version. Updates lassen sich ei
 2. Handy mit dem WLAN **ScribIt-XXXXXX** verbinden. Die Meldung „Kein Internet“ ist normal, verbunden bleiben.
 3. In der App oben rechts sollte **Bereit** stehen.
 4. Tab **Gerät**: Abstand der Aufhängepunkte und die beiden Fadenlängen eintragen (oder die Position der Stiftspitze), dann **Stiftmechanik kalibrieren**.
-5. Tab **Motiv**: SVG öffnen, Foto umwandeln oder ein Beispiel nehmen. Farben den vier Stiftplätzen zuordnen.
-6. Tab **Wand**: Motiv mit dem Finger verschieben, mit zwei Fingern größer oder kleiner machen. ▶ spielt den Ablauf ab.
-7. Optional Tab **AR**: Wand fotografieren, die zwei Aufhängepunkte antippen und das Motiv direkt im Foto platzieren.
+5. Tab **Motiv**: Bild, Kamera, Text oder SVG wählen, dann Stil oder Schrift antippen. Oben malt der kleine Roboter das Ergebnis vor.
+6. Tab **Wand**: Motiv mit dem Finger verschieben, mit zwei Fingern größer oder kleiner machen. Der Player zeigt den Ablauf in echter Reihenfolge, das Tempo ist einstellbar.
+7. Tab **AR**: Live-Kamera mit Google ARCore. Beide Haken anpeilen (die Strecke wird gemessen), Motiv an der Wand zurechtschieben, Malen abspielen.
 8. Tab **Zeichnen**: Häkchen setzen, optional **Rahmen abfahren**, dann **Zeichnen starten**.
 
 Während gezeichnet wird, bleibt der Bildschirm an. Die App am besten offen lassen.
@@ -28,11 +28,12 @@ Während gezeichnet wird, bleibt der Bildschirm an. Die App am besten offen lass
 - **Läuft auf Android** und spricht den Roboter direkt über das ScribIt-WLAN an, auch wenn das Handy gleichzeitig mobile Daten hat.
 - **Keine Größengrenze mehr.** Die Firmware zählt die Upload-Länge in 16 Bit (max. 64 KB) und liest den Inhalt, ohne auf weitere Netzwerkpakete zu warten. Die App schickt deshalb kleine Pakete, prüft jedes nach und setzt bei einem abgeschnittenen Paket exakt an der richtigen Stelle wieder auf.
 - **Echtes Stopp:** Stift hoch und zurück zur Startposition (die Firmware selbst hat kein Stopp).
-- **Bilder umwandeln:** Linien (Konturen), Schraffur wie ein Kupferstich, oder Farbflächen passend zu den eingesetzten Stiften.
+- **Sieben Bildstile:** Skizze (schnell, gut für Porträts), Schallplatte (eine Spirale mit Ausschlag), Zeilen (waagerecht, senkrecht, diagonal), Wollfaden (ein einziger Faden), Kupferstich, Kontur, Farbflächen.
+- **Text mit 23 Schriften:** 10 Schreibschriften, die in einem Zug durchlaufen (auf Wunsch auch über Leerzeichen und ganz ohne Absetzen), 5 Einstrich-Schriften, 8 normale Schriften als Umriss.
 - **SVG vollständiger:** Transformationen, Gruppen, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `<use>`, CSS-Farben. Gefüllte Flächen werden auf Wunsch schraffiert.
 - **4 Farben richtig sortiert:** Der Stiftzylinder dreht nur vorwärts und in der kürzesten Reihenfolge. Mehr als 4 Farben gehen mit Tausch-Pausen.
 - **Vorschau und Simulation** mit Dauer, Strichlänge, Absetzern und Warnung, wenn etwas außerhalb des sicheren Bereichs liegt.
-- **AR-Vorschau** im Kamerabild.
+- **Live-AR** mit ARCore in echter Größe, mit Malzeit, Startpunkt, Player und Endbild. Braucht ein Handy mit „Google Play-Dienste für AR“.
 - **Position wird mitgerechnet:** Beim Bewegen mit den Pfeiltasten aktualisiert die App die Fadenlängen selbst.
 - **Testquadrat-Kalibrierung:** Quadrat zeichnen, nachmessen, die App korrigiert Breite und Höhe.
 - **Rahmen abfahren** (ohne Stift), **G-Code speichern**, **G-Code direkt senden**.
@@ -44,6 +45,10 @@ Firmware flashen geht weiterhin nur mit Unbrickit am PC.
 
 - `app/src/main/assets/www/` ist die eigentliche App (HTML/JS, ohne Build-Schritt).
 - `app/src/main/java/…/MainActivity.java` ist die Android-Hülle: WebView, HTTP über das WLAN, Kamera, Dateien, Benachrichtigung während des Zeichnens.
+- `ArActivity.java` ist die AR-Ansicht (ARCore, OpenGL ES 3).
+- `js/lineart.js` rechnet die Bildstile, `js/text.js` die Schriften, `js/timeline.js` Dauer und Ablauf.
+- `tools/build-fonts.py` baut die Schriftdaten, Lizenzen in `LICENSES/SCHRIFTEN.md`.
+- Zweige mit `umbau-…` laufen zusätzlich im Android-Emulator (`tools/emu.sh`).
 - Die Kinematik entspricht dem am Gerät getesteten Unbrickit-Konverter (Gondel 105 mm, Winkel- und Höhenkorrektur), ist aber in beide Richtungen konsistent.
 - Der Signierschlüssel `app/scribit-mobile.jks` liegt bewusst im Repo, damit die automatischen Builds sich gegenseitig updaten können. Für eine App, die nur du selbst installierst, ist das in Ordnung.
 
