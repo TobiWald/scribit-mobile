@@ -3,21 +3,61 @@
 import { positionFrom, safeArea } from './kinematics.js';
 import { placedCorners, pointInPolygon } from './geometry.js';
 
-export function buildSim(plan) {
-  const steps = plan.steps;
-  const n = steps.length;
-  const xs = new Float32Array(n), ys = new Float32Array(n);
-  const draw = new Uint8Array(n), pass = new Int16Array(n), valid = new Uint8Array(n);
-  let x = plan.start.x, y = plan.start.y, down = 0, ps = 0;
-  for (let i = 0; i < n; i++) {
-    const s = steps[i];
-    if (s.k === 'down') down = 1;
-    else if (s.k === 'up') down = 0;
-    if (s.pass !== undefined) ps = s.pass;
-    if (s.k === 'move') { x = s.x; y = s.y; valid[i] = 1; draw[i] = s.draw && down ? 1 : 0; }
-    xs[i] = x; ys[i] = y; pass[i] = ps;
+// Tinte, die beim Abspielen nur um das neue Stück ergänzt wird (sonst wird es bei vielen Strichen zäh)
+export class InkLayer {
+  constructor() { this.c = document.createElement('canvas'); this.x = this.c.getContext('2d'); this.key = ''; }
+  render(target, tl, colors, m, prog, penW) {
+    const W = target.canvas.width, H = target.canvas.height;
+    const key = [W, H, m.s, m.ox, m.oy, penW].join();
+    const x = this.x, full = Math.min(tl.n, Math.floor(prog));
+    if (key !== this.key || tl !== this.tl || full < this.done) {
+      this.c.width = W; this.c.height = H; this.key = key; this.tl = tl; this.done = 0;
+    }
+    x.setTransform(m.s, 0, 0, m.s, m.ox, m.oy);
+    x.lineCap = x.lineJoin = 'round'; x.lineWidth = penW;
+    this.trace(x, tl, colors, this.done, full);
+    this.done = full;
+    target.save(); target.setTransform(1, 0, 0, 1, 0, 0); target.drawImage(this.c, 0, 0); target.restore();
+    // angefangener Schritt
+    let px = full ? tl.xs[full - 1] : this.sx, py = full ? tl.ys[full - 1] : this.sy;
+    if (full < tl.n) {
+      const f = prog - full, nx = px + (tl.xs[full] - px) * f, ny = py + (tl.ys[full] - py) * f;
+      if (tl.draw[full]) {
+        target.lineCap = 'round'; target.lineWidth = penW; target.strokeStyle = colors[tl.pass[full]] || '#000';
+        target.beginPath(); target.moveTo(px, py); target.lineTo(nx, ny); target.stroke();
+      }
+      px = nx; py = ny;
+    }
+    return { x: px, y: py, color: colors[tl.pass[Math.min(full, tl.n - 1)]] };
   }
-  return { xs, ys, draw, pass, valid, n };
+  trace(x, tl, colors, from, to) {
+    let cur = -1, open = false;
+    for (let i = from; i < to; i++) {
+      if (!tl.draw[i]) { if (open) { x.stroke(); open = false; } continue; }
+      if (!open || tl.pass[i] !== cur) {
+        if (open) x.stroke();
+        cur = tl.pass[i]; x.strokeStyle = colors[cur] || '#000'; x.beginPath(); open = true;
+        x.moveTo(i ? tl.xs[i - 1] : this.sx, i ? tl.ys[i - 1] : this.sy);
+      }
+      x.lineTo(tl.xs[i], tl.ys[i]);
+    }
+    if (open) x.stroke();
+  }
+}
+
+const TAU = Math.PI * 2;
+export function drawRobot(ctx, x, y, r, pen) {
+  const g = ctx.createRadialGradient(x, y + r * 0.14, r * 0.5, x, y + r * 0.14, r * 1.35);
+  g.addColorStop(0, 'rgba(20,16,10,.34)'); g.addColorStop(1, 'rgba(20,16,10,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y + r * 0.14, r * 1.35, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.moveTo(x + r * 0.34, y); ctx.arc(x, y, r * 0.34, 0, TAU, true);
+  ctx.fillStyle = 'rgba(20,24,29,.86)'; ctx.fill();
+  ctx.lineWidth = r * 0.05; ctx.strokeStyle = 'rgba(255,255,255,.28)';
+  ctx.beginPath(); ctx.arc(x, y, r * 0.95, 0, TAU); ctx.stroke();
+  ctx.lineWidth = r * 0.17; ctx.strokeStyle = 'rgba(255,255,255,.75)';
+  ctx.beginPath(); ctx.arc(x, y, r * 0.34, 0, TAU); ctx.stroke();
+  ctx.lineWidth = r * 0.1; ctx.strokeStyle = pen || '#7b858f';
+  ctx.beginPath(); ctx.arc(x, y, r * 0.34, 0, TAU); ctx.stroke();
 }
 
 export class WallView {
@@ -53,7 +93,7 @@ export class WallView {
   setScene(scene) {
     const planChanged = !this.scene || this.scene.plan !== scene.plan;
     this.scene = scene;
-    if (planChanged) { this.paths = null; this.sim = scene.plan ? buildSim(scene.plan) : null; this.live = null; }
+    if (planChanged) { this.paths = null; this.ink = new InkLayer(); if (scene.plan) { this.ink.sx = scene.plan.start.x; this.ink.sy = scene.plan.start.y; } this.live = null; }
     if (!this.fitted) this.fit(true);
     this.draw();
   }
@@ -113,7 +153,7 @@ export class WallView {
     const [gx0, gy0] = [(-v.ox) / v.s, (-v.oy) / v.s];
     const [gx1, gy1] = [(W - v.ox) / v.s, (H - v.oy) / v.s];
     ctx.lineWidth = px;
-    ctx.strokeStyle = getCss('--grid');
+    ctx.strokeStyle = getCss('--w-grid');
     ctx.beginPath();
     for (let x = Math.floor(gx0 / 100) * 100; x <= gx1; x += 100) { ctx.moveTo(x, gy0); ctx.lineTo(x, gy1); }
     for (let y = Math.floor(gy0 / 100) * 100; y <= gy1; y += 100) { ctx.moveTo(gx0, y); ctx.lineTo(gx1, y); }
@@ -122,32 +162,33 @@ export class WallView {
     // Sicherer Bereich
     const area = safeArea(g, sc.limits);
     ctx.setLineDash([8 * px, 6 * px]);
-    ctx.strokeStyle = getCss('--safe');
+    ctx.strokeStyle = getCss('--w-safe');
     ctx.lineWidth = 1.5 * px;
     ctx.strokeRect(area.x0, area.y0, area.x1 - area.x0, area.y1 - area.y0);
     ctx.setLineDash([]);
 
     // Ankerlinie
-    ctx.strokeStyle = getCss('--ink-soft');
+    ctx.strokeStyle = getCss('--w-ink-soft');
     ctx.lineWidth = 2 * px;
     ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(A, 0); ctx.stroke();
 
     // Motiv
-    const pw = Math.max(sc.penWidth || 1.5, 1.2 * px);
+    const pw = Math.max(sc.penWidth || 1.5, 0.9 * px);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    let penColor = null;
     let robotPos = positionFrom(g, sc.robot.L, sc.robot.R);
     const prog = sc.progressStep; // Index bis zu dem gezeichnet ist (Simulation/Job)
     if (sc.plan) {
       this.ensurePaths();
       ctx.save();
       if (this.live && sc.planPlacement) applyDelta(ctx, sc.planPlacement, this.live);
-      const faded = prog !== undefined && prog !== null;
-      ctx.globalAlpha = faded ? 0.18 : 1;
+      const faded = prog !== undefined && prog !== null && !this.live;
+      ctx.globalAlpha = faded ? 0.13 : 1;
       ctx.lineWidth = pw;
       for (const p of this.paths) { ctx.strokeStyle = p.color; ctx.stroke(p.path); }
       ctx.globalAlpha = 1;
       if (sc.showTravel && !faded) {
-        ctx.strokeStyle = getCss('--travel');
+        ctx.strokeStyle = getCss('--w-travel');
         ctx.lineWidth = px;
         ctx.setLineDash([4 * px, 4 * px]);
         ctx.beginPath();
@@ -157,29 +198,16 @@ export class WallView {
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      if (faded && this.sim) {
-        const sim = this.sim;
-        const k = Math.max(0, Math.min(sim.n - 1, Math.floor(prog)));
-        let curPass = -1, open = false;
-        ctx.lineWidth = pw;
-        ctx.beginPath();
-        let lx = sc.plan.start.x, ly = sc.plan.start.y;
-        for (let i = 0; i <= k; i++) {
-          if (!sim.valid[i]) continue;
-          if (sim.draw[i]) {
-            if (sim.pass[i] !== curPass) {
-              if (open) ctx.stroke();
-              curPass = sim.pass[i];
-              ctx.strokeStyle = sc.plan.passes[curPass].color;
-              ctx.beginPath(); open = true;
-              ctx.moveTo(lx, ly);
-            }
-            ctx.lineTo(sim.xs[i], sim.ys[i]);
-          } else if (open) { ctx.moveTo(sim.xs[i], sim.ys[i]); }
-          lx = sim.xs[i]; ly = sim.ys[i];
+      if (faded && sc.timeline) {
+        const at = this.ink.render(ctx, sc.timeline, sc.plan.passes.map(p => p.color), v, Math.max(0, prog), pw);
+        robotPos = at; penColor = at.color;
+        const first = sc.timeline.draw.indexOf(1);
+        if (first > 0) { // Startpunkt
+          const fx = sc.timeline.xs[first - 1], fy = sc.timeline.ys[first - 1];
+          ctx.strokeStyle = getCss('--accent'); ctx.fillStyle = getCss('--accent'); ctx.lineWidth = 2 * px;
+          ctx.beginPath(); ctx.arc(fx, fy, 8 * px, 0, TAU); ctx.stroke();
+          ctx.beginPath(); ctx.arc(fx, fy, 2.5 * px, 0, TAU); ctx.fill();
         }
-        if (open) ctx.stroke();
-        robotPos = { x: sim.xs[k], y: sim.ys[k] };
       }
       ctx.restore();
     }
@@ -197,30 +225,24 @@ export class WallView {
 
     // Fäden + Roboter
     const w = g.gondolaWidth / 2;
-    ctx.strokeStyle = getCss('--string');
+    ctx.strokeStyle = getCss('--w-string');
     ctx.lineWidth = 1.5 * px;
     ctx.beginPath();
     ctx.moveTo(0, 0); ctx.lineTo(robotPos.x - w, robotPos.y - w);
     ctx.moveTo(A, 0); ctx.lineTo(robotPos.x + w, robotPos.y - w);
     ctx.stroke();
-    ctx.fillStyle = 'rgba(31,42,68,0.10)';
-    ctx.strokeStyle = getCss('--ink');
-    ctx.lineWidth = 2 * px;
-    roundRect(ctx, robotPos.x - w, robotPos.y - w, 2 * w, 2 * w, 14);
-    ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.arc(robotPos.x, robotPos.y, Math.max(4, 3 * px), 0, Math.PI * 2);
-    ctx.fillStyle = getCss('--ink'); ctx.fill();
+    drawRobot(ctx, robotPos.x, robotPos.y, 96, penColor);
 
     // Anker
     for (const ax of [0, A]) {
       ctx.beginPath(); ctx.arc(ax, 0, Math.max(10, 7 * px), 0, Math.PI * 2);
-      ctx.fillStyle = getCss('--ink'); ctx.fill();
+      ctx.fillStyle = getCss('--w-ink'); ctx.fill();
     }
     // Maßstab
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const d = this.dpr || 1;
     ctx.font = `${12 * d}px system-ui, sans-serif`;
-    ctx.fillStyle = getCss('--ink-soft');
+    ctx.fillStyle = getCss('--w-ink-soft');
     ctx.fillText('Raster 10 cm', 10 * d, H - 10 * d);
   }
 
@@ -382,12 +404,11 @@ export function drawDesignThumb(canvas, design, opts = {}) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = Math.max(10, Math.round(r.width * dpr));
   canvas.height = Math.max(10, Math.round(r.height * dpr));
-  ctx.fillStyle = getCss('--wall');
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!opts.clear) { ctx.fillStyle = getCss('--wall'); ctx.fillRect(0, 0, canvas.width, canvas.height); }
   if (!design) return;
   const bb = design.bbox;
   const bw = bb.x1 - bb.x0 || 1, bh = bb.y1 - bb.y0 || 1;
-  const pad = 12 * dpr;
+  const pad = (opts.pad ?? 12) * dpr;
   const s = Math.min((canvas.width - 2 * pad) / bw, (canvas.height - 2 * pad) / bh);
   const ox = (canvas.width - bw * s) / 2 - bb.x0 * s, oy = (canvas.height - bh * s) / 2 - bb.y0 * s;
   ctx.setTransform(s, 0, 0, s, ox, oy);
@@ -405,7 +426,7 @@ export function drawDesignThumb(canvas, design, opts = {}) {
     }
     ctx.globalAlpha = 1;
   }
-  ctx.lineWidth = 1.4 * dpr / s;
+  ctx.lineWidth = (opts.line || 1.4) * dpr / s;
   for (const st of design.strokes) {
     const c = color(st.color);
     if (!c) continue;
