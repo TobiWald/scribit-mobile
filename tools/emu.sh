@@ -24,7 +24,7 @@ adb logcat -c
 adb shell am start -W -n $P/.MainActivity; sleep 9; s 01-start
 p 540 1960; sleep 7; s 02-herz
 p 324 2250; sleep 3; s 03-wand
-p 540 2250; sleep 2; s 04-ar; p 540 1960; sleep 12; s 05-arcore
+p 540 2250; sleep 2; s 04-ar; p 540 1770; p 540 1850; sleep 12; s 05-arcore
 walk() { adb emu automation play Walk_to_image_room; }
 walk; sleep 9; s 06-gelaufen
 tap "Hier setzen"; s 07-links
