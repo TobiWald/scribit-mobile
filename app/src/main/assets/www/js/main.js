@@ -5,10 +5,13 @@ import { PEN_PRESETS, parseColor, toHex } from './colors.js';
 import { importSVG } from './svgimport.js';
 import { loadImage, traceImage, TRACE_DEFAULTS } from './trace.js';
 import { buildPlan, collectColors, autoColorMap, colorKey, PLAN_DEFAULTS } from './planner.js';
-import { GCODE_DEFAULTS, estimatePlan, exportGcode, compileStep } from './gcode.js';
+import { GCODE_DEFAULTS, exportGcode, compileStep } from './gcode.js';
 import { placedCorners, designBBox } from './geometry.js';
 import { WallView, drawDesignThumb } from './preview.js';
-import { ARView } from './ar.js';
+import { Stage } from './stage.js';
+import { buildTimeline, stepAt, packTimeline } from './timeline.js';
+import { lineArt, LINE_DEFAULTS } from './lineart.js';
+import { FONTS, TEXT_DEFAULTS, loadFont, layoutText } from './text.js';
 import { JobRunner } from './job.js';
 import { SAMPLES, testSquareSVG } from './samples.js';
 import { loadSettings, saveSettings, putBlob, getBlob } from './store.js';
@@ -29,10 +32,12 @@ function defaults() {
     extra: [],
     plan: { ...PLAN_DEFAULTS },
     gcode: { ...GCODE_DEFAULTS },
-    trace: { ...TRACE_DEFAULTS },
+    trace: { ...TRACE_DEFAULTS, mode: 'sketch' },
+    line: { ...LINE_DEFAULTS },
+    text: { ...TEXT_DEFAULTS },
     placement: null,
     colorMap: {},
-    view: { penWidth: 1.5, showTravel: false, rotGesture: false },
+    view: { penWidth: 1.5, showTravel: false, rotGesture: false, simSpeed: 70 },
     jogStep: 10,
   };
 }
@@ -54,12 +59,14 @@ let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => saveSettings(S), 250); }
 
 let design = null;          // aktuelles Motiv
-let sourceImg = null;       // Quelle bei Bild-Umwandlung
+let sourceImg = null;       // Quelle bei Bild-Umwandlung (Ausschnitt)
+let fullImg = null;         // ganzes Bild, damit der Ausschnitt änderbar bleibt
+let textMode = false;
 let colors = [];
-let plan = null, planPlacement = null, planEst = null;
+let plan = null, planPlacement = null, tline = null;
 let runner = null;
 let lastStatus = { online: false };
-let wall, jobView, ar;
+let wall, jobView, stage;
 
 dev.setConnection(S.conn.host, S.conn.port);
 
@@ -116,6 +123,8 @@ function log(msg) {
   el.textContent = `${t}  ${msg}\n` + el.textContent.slice(0, 20000);
 }
 
+function fillRange(i) { i.style.setProperty('--v', (i.value - i.min) / (i.max - i.min) * 100 + '%'); }
+
 function slider(container, o) {
   const wrap = document.createElement('label');
   wrap.className = 'slider';
@@ -124,7 +133,7 @@ function slider(container, o) {
   const inp = document.createElement('input');
   inp.type = 'range'; inp.min = o.min; inp.max = o.max; inp.step = o.step || 1;
   inp.value = o.get();
-  const show = () => { out.textContent = o.fmt ? o.fmt(+inp.value) : inp.value; };
+  const show = () => { out.textContent = o.fmt ? o.fmt(+inp.value) : inp.value; fillRange(inp); };
   show();
   let t = null;
   inp.oninput = () => { show(); o.set(+inp.value); clearTimeout(t); t = setTimeout(() => o.done && o.done(+inp.value), o.delay ?? 200); };
@@ -162,8 +171,8 @@ function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
   document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   if (name === 'wand') { requestAnimationFrame(() => { wall.resize(); }); }
-  if (name === 'ar') { requestAnimationFrame(() => ar.draw()); arUi(); }
-  else if (ar && ar.mode === 'live') { ar.stopCamera(); ar.mode = 'none'; arUi(); }
+  if (name === 'ar') renderAr();
+  if (name !== 'wand') stopSim();
   if (name === 'draw') renderDraw();
   if (name === 'device') renderDevice();
 }
@@ -197,26 +206,20 @@ async function setDesign(d, opts = {}) {
   for (const c of colors) if (S.colorMap[c.hex] === undefined) S.colorMap[c.hex] = auto[c.hex];
   if (!opts.keepPlacement || !S.placement) S.placement = defaultPlacement(d);
   save();
-  if (!opts.noPersist) putBlob('design', { design: d, image: opts.imageSrc || null, kind: opts.kind || d.source });
+  if (!opts.noPersist) putBlob('design', { design: d, image: opts.imageSrc || null, full: opts.fullSrc || null, kind: opts.kind || d.source });
   renderMotiv();
   replanNow();
 }
 
 function renderMotiv() {
-  $('designName').textContent = design ? design.name : 'Noch kein Motiv';
-  if (design) {
-    const nS = design.strokes.length, nF = design.fills.length;
-    const parts = [];
-    if (nS) parts.push(`${nS} Linien`);
-    if (nF) parts.push(`${nF} Flächen`);
-    parts.push(`${colors.length} Farbe${colors.length === 1 ? '' : 'n'}`);
-    $('designInfo').textContent = parts.join(', ');
-  }
   const w = $('warnings');
   w.innerHTML = '';
   (design?.warnings || []).forEach(t => { const d = document.createElement('div'); d.className = 'warn'; d.textContent = t; w.appendChild(d); });
-  drawDesignThumb($('designThumb'), design, { colorFor: thumbColor });
-  $('traceBox').hidden = !sourceImg;
+  $('traceBox').hidden = !sourceImg || textMode;
+  $('textBox').hidden = !textMode;
+  $('btnOpenImg').classList.toggle('on', !!sourceImg && !textMode);
+  $('btnText').classList.toggle('on', textMode);
+  $('stageEmpty').hidden = !!design;
   $('colorBox').hidden = !design;
   $('drawWhatBox').hidden = !design;
   renderColors();
@@ -255,7 +258,7 @@ function renderColors() {
     S.extra.forEach((p, i) => sel.add(new Option(`Tausch: ${p.name}`, String(10 + i))));
     sel.add(new Option('Weglassen', '-1'));
     sel.value = String(S.colorMap[c.hex] ?? 0);
-    sel.onchange = () => { S.colorMap[c.hex] = parseInt(sel.value, 10); save(); drawDesignThumb($('designThumb'), design, { colorFor: thumbColor }); replan(); };
+    sel.onchange = () => { S.colorMap[c.hex] = parseInt(sel.value, 10); save(); replan(); };
     row.append(sw, tx, sel);
     list.appendChild(row);
   }
@@ -279,53 +282,273 @@ function renderPlanControls() {
 }
 
 // Bild-Umwandlung
-const MODE_HINT = {
-  outline: 'Für Strichzeichnungen, Logos und Comics. Zeichnet die Kanten zwischen hell und dunkel nach.',
-  hatch: 'Für Fotos. Dunkle Bereiche werden mit Linien in mehreren Richtungen schraffiert, wie ein Kupferstich.',
-  color: 'Für bunte Bilder. Teilt das Bild in Farbflächen auf und schraffiert jede mit ihrem Stift.',
-};
+const STYLES = [
+  ['sketch', 'Skizze', 'Wie mit wenigen Strichen gezeichnet. Der schnellste Weg zum Porträt.'],
+  ['spiral', 'Schallplatte', 'Eine einzige Rille von innen nach außen. Wo es dunkel ist, schlägt sie stärker aus.'],
+  ['rows', 'Zeilen', 'Durchgehende Zeilen mit Ausschlag, wie auf einem Oszilloskop. Der Stift bleibt unten.'],
+  ['thread', 'Wollfaden', 'Das ganze Bild aus einem einzigen Faden, dicht im Dunkeln, locker im Hellen.'],
+  ['hatch', 'Kupferstich', 'Dunkle Bereiche werden in mehreren Richtungen schraffiert.'],
+  ['outline', 'Kontur', 'Zieht die Grenze zwischen Hell und Dunkel nach. Gut für Logos und Comics.'],
+  ['color', 'Farbflächen', 'Teilt das Bild in Flächen und schraffiert jede mit ihrem Stift.'],
+];
+const isLine = (m) => ['sketch', 'spiral', 'rows', 'thread'].includes(m);
+
+// Rechnen im Hintergrund, damit die Oberfläche flüssig bleibt. Ohne Worker geht es direkt.
+let worker = null, workerDead = false, jobSeq = 0;
+const jobs = new Map();
+function killWorker() {
+  workerDead = true;
+  jobs.forEach(j => { try { j.res(lineArt(j.mode, j.lum, j.w, j.h, j.opt)); } catch (e) { j.rej(e); } });
+  jobs.clear();
+}
+function runLineArt(mode, g, opt) {
+  if (!worker && !workerDead) {
+    try {
+      worker = new Worker(new URL('./lineart-worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = (e) => { const j = jobs.get(e.data.id); if (!j) return; jobs.delete(e.data.id); if (e.data.error) j.rej(new Error(e.data.error)); else j.res(e.data.r); };
+      worker.onerror = killWorker;
+    } catch (e) { workerDead = true; }
+  }
+  return new Promise((res, rej) => {
+    const j = { res, rej, mode, opt: { ...opt }, ...g };
+    if (workerDead) { setTimeout(() => { try { res(lineArt(mode, g.lum, g.w, g.h, opt)); } catch (e) { rej(e); } }, 20); return; }
+    const id = ++jobSeq;
+    jobs.set(id, j);
+    worker.postMessage({ id, mode, lum: g.lum, w: g.w, h: g.h, opt: j.opt });
+  });
+}
+function grayOf(img, max) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const k = max / Math.max(iw, ih), w = Math.max(16, Math.round(iw * k)), h = Math.max(16, Math.round(ih * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingQuality = 'high';
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(img, 0, 0, w, h);
+  const p = x.getImageData(0, 0, w, h).data, lum = new Float32Array(w * h);
+  for (let i = 0; i < lum.length; i++) lum[i] = (0.299 * p[i * 4] + 0.587 * p[i * 4 + 1] + 0.114 * p[i * 4 + 2]) / 255;
+  return { lum, w, h };
+}
+const RES = { sketch: 640, spiral: 420, rows: 420, thread: 340 };
+async function makeImageDesign(img, mode, small) {
+  if (!isLine(mode)) return traceImage(img, { ...S.trace, mode, ...(small ? { detail: 130, minArea: 6, levels: 1 } : {}) }, S.pens);
+  const o = { ...S.line };
+  if (small) Object.assign(o, { rows: mode === 'spiral' ? 19 : 25, points: 750, shade: false, sketch: 0.35 });
+  const r = await runLineArt(mode, grayOf(img, small ? (mode === 'sketch' ? 300 : 150) : RES[mode]), o);
+  const strokes = r.strokes.map(a => { const pts = new Array(a.length / 2); for (let i = 0; i < pts.length; i++) pts[i] = [a[2 * i], a[2 * i + 1]]; return { pts, color: [27, 27, 31], closed: false, kind: 'line' }; });
+  const d = { name: 'Bild', source: 'image', strokes, fills: [], warnings: [], bbox: { x0: 0, y0: 0, x1: r.width, y1: r.height } };
+  if (mode === 'spiral' && o.round) { const s = Math.min(r.width, r.height); d.bbox = { x0: (r.width - s) / 2, y0: (r.height - s) / 2, x1: (r.width + s) / 2, y1: (r.height + s) / 2 }; }
+  if (!strokes.length) d.warnings.push('Hier ist zu wenig zu erkennen. Mehr Kontrast oder ein anderer Ausschnitt hilft.');
+  return d;
+}
+
+let thumbRun = 0;
+async function renderStyleThumbs() {
+  const el = $('styles'), run = ++thumbRun;
+  el.innerHTML = '';
+  const cs = STYLES.map(([id, name]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'style' + (S.trace.mode === id ? ' on' : ''); b.dataset.v = id;
+    const c = document.createElement('canvas');
+    b.append(c, name);
+    b.onclick = () => { S.trace.mode = id; save(); el.querySelectorAll('.style').forEach(x => x.classList.toggle('on', x === b)); renderTrace(); retrace(); };
+    el.appendChild(b);
+    return c;
+  });
+  for (let i = 0; i < STYLES.length; i++) {
+    if (run !== thumbRun || !sourceImg) return;
+    try {
+      const d = await makeImageDesign(sourceImg, STYLES[i][0], true);
+      if (run === thumbRun) drawDesignThumb(cs[i], d, { pad: 5, line: 0.9 });
+    } catch (e) { console.warn(e); }
+    await new Promise(r => setTimeout(r, 0));
+  }
+}
+
 function renderTrace() {
-  document.querySelectorAll('#traceMode button').forEach(b => b.classList.toggle('on', b.dataset.v === S.trace.mode));
-  $('traceModeHint').textContent = MODE_HINT[S.trace.mode];
+  const M = S.trace.mode, T = S.trace, L = S.line;
+  $('traceModeHint').textContent = (STYLES.find(x => x[0] === M) || STYLES[0])[2];
+  $('rowDir').hidden = M !== 'rows';
+  document.querySelectorAll('#rowDir button').forEach(b => { b.classList.toggle('on', +b.dataset.v === L.angle); b.onclick = () => { L.angle = +b.dataset.v; save(); renderTrace(); retrace(); }; });
   const sl = $('traceSliders'), tg = $('traceToggles');
   sl.innerHTML = ''; tg.innerHTML = '';
-  const T = S.trace;
-  const set = (k) => (v) => { T[k] = v; save(); };
   const pct = (v) => Math.round(v * 100) + ' %';
-  const add = (o) => slider(sl, { ...o, done: retrace });
-  add({ label: 'Detail', min: 150, max: 1200, step: 50, get: () => T.detail, set: set('detail'), fmt: v => v + ' px' });
-  add({ label: 'Weichzeichnen', min: 0, max: 4, step: 1, get: () => T.blur, set: set('blur') });
-  if (T.mode === 'outline') {
-    add({ label: 'Schwelle hell/dunkel', min: 0.05, max: 0.95, step: 0.01, get: () => T.threshold, set: set('threshold'), fmt: pct });
-    add({ label: 'Konturstufen', min: 1, max: 6, step: 1, get: () => T.levels, set: set('levels') });
+  const on = (O, k) => ({ get: () => O[k], set: v => { O[k] = v; save(); } });
+  const add = (O, k, o) => slider(sl, { ...o, ...on(O, k), done: retrace });
+  const tog = (O, k, label, after) => toggle(tg, { label, ...on(O, k), done: () => { after && after(); retrace(); } });
+  if (isLine(M)) {
+    if (M === 'spiral') add(L, 'rows', { label: 'Rillen', min: 25, max: 110 });
+    if (M === 'rows') add(L, 'rows', { label: 'Zeilen', min: 25, max: 140 });
+    if (M === 'spiral' || M === 'rows') {
+      add(L, 'amp', { label: 'Ausschlag', min: 0.3, max: 1.3, step: 0.05, fmt: pct });
+      add(L, 'freq', { label: 'Dichte im Dunkeln', min: 0, max: 1, step: 0.05, fmt: pct });
+    }
+    if (M === 'thread') {
+      add(L, 'points', { label: 'Fadenlänge', min: 1000, max: 12000, step: 500, fmt: v => nf(v) + ' Punkte' });
+      add(L, 'curl', { label: 'Schwung', min: 0, max: 1, step: 0.05, fmt: pct });
+    }
+    if (M === 'sketch') {
+      add(L, 'sketch', { label: 'Striche', min: 0.05, max: 1, step: 0.05, fmt: v => v < 0.35 ? 'wenige' : v < 0.7 ? 'mittel' : 'viele' });
+      add(L, 'flow', { label: 'Schwung', min: 1, max: 6, step: 0.5, fmt: v => nf(v, 1) });
+    } else {
+      add(L, 'contrast', { label: 'Kontrast', min: 0, max: 1, step: 0.05, fmt: pct });
+    }
+    add(L, 'bright', { label: 'Helligkeit', min: 0, max: 1, step: 0.05, fmt: pct });
+    if (M === 'sketch') tog(L, 'shade', 'Dunkle Flächen schraffieren');
+    if (M === 'spiral') tog(L, 'round', 'Rund wie eine Schallplatte');
+    if (M === 'spiral' || M === 'rows') tog(L, 'skipWhite', 'Helle Stellen freilassen');
+    if (M !== 'sketch') tog(L, 'inverted', 'Hell und dunkel tauschen');
+    return;
   }
-  if (T.mode === 'hatch') {
-    add({ label: 'Tonstufen', min: 1, max: 5, step: 1, get: () => T.tones, set: set('tones') });
-    add({ label: 'Schwelle für Umrisse', min: 0.05, max: 0.95, step: 0.01, get: () => T.threshold, set: set('threshold'), fmt: pct });
+  add(T, 'detail', { label: 'Detail', min: 150, max: 1200, step: 50, fmt: v => v + ' px' });
+  if (M === 'outline') {
+    add(T, 'threshold', { label: 'Schwelle hell/dunkel', min: 0.05, max: 0.95, step: 0.01, fmt: pct });
+    add(T, 'levels', { label: 'Konturstufen', min: 1, max: 6 });
+  } else {
+    if (M === 'hatch') add(T, 'tones', { label: 'Tonstufen', min: 1, max: 5 });
+    if (M === 'color' && !T.usePenColors) add(T, 'colors', { label: 'Anzahl Farben', min: 1, max: 6 });
+    add(T, 'background', { label: 'Heller als das bleibt frei', min: 0.4, max: 0.99, step: 0.01, fmt: pct });
   }
-  if (T.mode === 'color' && !T.usePenColors) add({ label: 'Anzahl Farben', min: 1, max: 6, step: 1, get: () => T.colors, set: set('colors') });
-  if (T.mode !== 'outline') add({ label: 'Hintergrund (heller wird ignoriert)', min: 0.4, max: 0.99, step: 0.01, get: () => T.background, set: set('background'), fmt: pct });
-  add({ label: 'Glätten', min: 0, max: 3, step: 0.1, get: () => T.smooth, set: set('smooth'), fmt: v => nf(v, 1) });
-  add({ label: 'Kleine Flecken entfernen', min: 0, max: 300, step: 4, get: () => T.minArea, set: set('minArea'), fmt: v => v + ' px²' });
-  if (T.mode !== 'outline') toggle(tg, { label: 'Umrisse zusätzlich zeichnen', get: () => T.outline, set: set('outline'), done: retrace });
-  if (T.mode === 'color') toggle(tg, { label: 'Direkt auf meine 4 Stiftfarben reduzieren', get: () => T.usePenColors, set: set('usePenColors'), done: () => { renderTrace(); retrace(); } });
-  toggle(tg, { label: 'Hell und dunkel tauschen', get: () => T.invert, set: set('invert'), done: retrace });
+  add(T, 'smooth', { label: 'Glätten', min: 0, max: 3, step: 0.1, fmt: v => nf(v, 1) });
+  add(T, 'minArea', { label: 'Kleine Flecken entfernen', min: 0, max: 300, step: 4, fmt: v => v + ' px²' });
+  if (M !== 'outline') tog(T, 'outline', 'Umrisse zusätzlich zeichnen');
+  if (M === 'color') tog(T, 'usePenColors', 'Auf meine vier Stiftfarben beschränken', renderTrace);
+  tog(T, 'invert', 'Hell und dunkel tauschen');
 }
-document.querySelectorAll('#traceMode button').forEach(b => b.onclick = () => { S.trace.mode = b.dataset.v; save(); renderTrace(); retrace(); });
 
-let traceT = null;
+let traceT = null, traceRun = 0;
 function retrace() {
   clearTimeout(traceT);
-  traceT = setTimeout(() => {
-    if (!sourceImg) return;
-    try {
-      const d = traceImage(sourceImg, S.trace, S.pens);
-      d.name = sourceImg.dataset.name || 'Bild';
-      S.colorMap = {}; // Farben ändern sich mit jeder Umwandlung
-      setDesign(d, { keepPlacement: true, imageSrc: sourceImg.src, kind: 'image' });
-    } catch (e) { toast('Umwandlung fehlgeschlagen: ' + e.message, true); }
-  }, 60);
+  traceT = setTimeout(convert, 60);
 }
+async function convert() {
+  if (!sourceImg || textMode) return;
+  const run = ++traceRun, img = sourceImg;
+  try {
+    const d = await makeImageDesign(img, S.trace.mode);
+    if (run !== traceRun || textMode || img !== sourceImg) return;
+    d.name = img.dataset.name || 'Bild';
+    S.colorMap = {}; // Farben ändern sich mit jeder Umwandlung
+    await setDesign(d, { keepPlacement: true, imageSrc: img.src, fullSrc: fullImg && fullImg.src, kind: 'image' });
+  } catch (e) { toast('Umwandlung fehlgeschlagen: ' + e.message, true); }
+}
+
+// ---------------- Text ----------------
+let textRun = 0;
+async function makeText(first) {
+  const run = ++textRun;
+  if (!S.text.text.trim()) { if (textMode) { design = null; plan = null; tline = null; renderMotiv(); updateScenes(); stage.set(null); } return; }
+  try {
+    const F = await loadFont(S.text.font);
+    if (run !== textRun || !textMode) return;
+    const d = layoutText(F, S.text);
+    if (!d.strokes.length) return;
+    // Buchstabengröße beim Weiterschreiben beibehalten
+    const old = !first && design && design.source === 'text' && S.placement ? { pl: S.placement, w: design.bbox.x1 - design.bbox.x0 } : null;
+    let pl = null;
+    if (old) {
+      const mx = defaultPlacement({ ...d, mmPerUnit: 99 }).width;
+      pl = { ...old.pl, width: Math.min(mx, old.pl.width * (d.bbox.x1 - d.bbox.x0) / Math.max(1, old.w)) };
+    }
+    S.placement = pl;
+    S.colorMap = {};
+    await setDesign(d, { keepPlacement: !!pl, kind: 'text' });
+  } catch (e) { console.error(e); toast('Schrift konnte nicht geladen werden', true); }
+}
+let fontRun = 0;
+async function renderFonts() {
+  const el = $('fonts'), run = ++fontRun;
+  document.querySelectorAll('#fontGroup button').forEach(b => b.classList.toggle('on', b.dataset.v === S.text.group));
+  el.innerHTML = '';
+  const list = FONTS.filter(f => f.group === S.text.group).map(f => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'font' + (f.id === S.text.font ? ' on' : '');
+    const c = document.createElement('canvas');
+    b.append(c, f.name);
+    b.onclick = () => { S.text.font = f.id; save(); el.querySelectorAll('.font').forEach(x => x.classList.toggle('on', x === b)); makeText(); };
+    el.appendChild(b);
+    return [f, c];
+  });
+  const words = S.text.text.trim().split(/\s+/)[0] || 'Oskar';
+  for (const [f, c] of list) {
+    try {
+      const F = await loadFont(f.id);
+      if (run !== fontRun) return;
+      drawDesignThumb(c, layoutText(F, { ...S.text, text: words.slice(0, 11) }), { pad: 4, line: 1.2, clear: true });
+    } catch (e) { console.warn(e); }
+  }
+}
+function renderTextOptions() {
+  const t = S.text, tg = $('textToggles'), sl = $('textSliders');
+  tg.innerHTML = ''; sl.innerHTML = '';
+  const redo = () => { makeText(); renderFonts(); };
+  const tog = (k, label) => toggle(tg, { label, get: () => t[k], set: v => { t[k] = v; save(); }, done: () => { renderTextOptions(); redo(); } });
+  if (t.group !== 'outline') {
+    tog('connect', 'Buchstaben verbinden');
+    if (t.connect) { tog('connectSpaces', 'Auch über Leerzeichen'); tog('noLift', 'Gar nicht absetzen, auch nicht bei i-Punkten'); }
+  }
+  slider(sl, { label: 'Buchstabenabstand', min: -60, max: 300, step: 10, get: () => t.tracking, set: v => { t.tracking = v; save(); }, done: () => makeText(), fmt: v => (v > 0 ? '+' : '') + v / 10 + ' %' });
+  slider(sl, { label: 'Zeilenabstand', min: 0.9, max: 2.5, step: 0.05, get: () => t.lineHeight, set: v => { t.lineHeight = v; save(); }, done: () => makeText(), fmt: v => nf(v, 2) });
+  document.querySelectorAll('#textAlign button').forEach(b => { b.classList.toggle('on', b.dataset.v === t.align); b.onclick = () => { t.align = b.dataset.v; save(); renderTextOptions(); makeText(); }; });
+}
+document.querySelectorAll('#fontGroup button').forEach(b => b.onclick = () => {
+  S.text.group = b.dataset.v;
+  S.text.font = FONTS.find(f => f.group === b.dataset.v).id;
+  save(); renderFonts(); renderTextOptions(); makeText();
+});
+let typeT = null;
+$('textIn').oninput = () => {
+  S.text.text = $('textIn').value; save();
+  clearTimeout(typeT); typeT = setTimeout(() => { makeText(); renderFonts(); }, 350);
+};
+$('btnText').onclick = () => {
+  textMode = true; traceRun++;
+  $('textIn').value = S.text.text;
+  renderMotiv(); renderFonts(); renderTextOptions(); makeText(true);
+  $('textIn').focus();
+};
+
+// ---------------- Ausschnitt ----------------
+function openCrop() {
+  if (!fullImg) return;
+  const box = document.createElement('div');
+  const seg = document.createElement('div'); seg.className = 'seg';
+  const c = document.createElement('canvas'); c.className = 'crop';
+  const tip = document.createElement('p'); tip.className = 'hint'; tip.textContent = 'Mit einem Finger schieben, mit zwei Fingern zoomen. Bei Porträts möglichst nur Kopf und Schultern nehmen.';
+  box.append(seg, c, tip);
+  const iw = fullImg.naturalWidth, ih = fullImg.naturalHeight, W = 900;
+  let H, k, ox, oy, min;
+  const clampAll = () => { k = Math.max(min, Math.min(min * 12, k)); ox = Math.min(0, Math.max(W - iw * k, ox)); oy = Math.min(0, Math.max(H - ih * k, oy)); };
+  const paint = () => { clampAll(); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(fullImg, ox, oy, iw * k, ih * k); };
+  const setA = (a) => { H = Math.round(W / a); c.width = W; c.height = H; min = Math.max(W / iw, H / ih); k = min; ox = (W - iw * k) / 2; oy = (H - ih * k) / 2; paint(); };
+  [['Original', iw / ih], ['Quadrat', 1], ['Hoch', 0.75], ['Quer', 4 / 3]].forEach(([n, a], i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = n; if (i === 1) b.className = 'on';
+    b.onclick = () => { seg.querySelectorAll('button').forEach(q => q.classList.toggle('on', q === b)); setA(a); };
+    seg.appendChild(b);
+  });
+  const P = new Map();
+  const at = (e) => { const r = c.getBoundingClientRect(), f = Math.min(r.width / W, r.height / H); return [(e.clientX - r.left - (r.width - W * f) / 2) / f, (e.clientY - r.top - (r.height - H * f) / 2) / f]; };
+  c.style.objectFit = 'contain';
+  c.onpointerdown = (e) => { c.setPointerCapture(e.pointerId); P.set(e.pointerId, at(e)); };
+  c.onpointerup = c.onpointercancel = (e) => P.delete(e.pointerId);
+  c.onpointermove = (e) => {
+    if (!P.has(e.pointerId)) return;
+    const old = [...P.values()]; P.set(e.pointerId, at(e)); const now = [...P.values()];
+    const mid = (a) => a.length > 1 ? [(a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2] : a[0];
+    const m0 = mid(old), m1 = mid(now);
+    let z = 1;
+    if (now.length > 1) z = Math.hypot(now[0][0] - now[1][0], now[0][1] - now[1][1]) / Math.max(1, Math.hypot(old[0][0] - old[1][0], old[0][1] - old[1][1]));
+    const nk = Math.max(min, Math.min(min * 12, k * z)); z = nk / k;
+    ox = m1[0] - (m0[0] - ox) * z; oy = m1[1] - (m0[1] - oy) * z; k = nk; paint();
+  };
+  c.onwheel = (e) => { e.preventDefault(); const p = at(e), z = Math.max(min, k * Math.exp(-e.deltaY * 0.0015)) / k; ox = p[0] - (p[0] - ox) * z; oy = p[1] - (p[1] - oy) * z; k *= z; paint(); };
+  modal('Zuschneiden', box, [{ label: 'Abbrechen' }, { label: 'Übernehmen', cls: 'primary', onClick: () => {
+    const o = document.createElement('canvas'), f = Math.min(1400 / Math.max(W, H), Math.max(1, 1 / k)); o.width = Math.round(W * f); o.height = Math.round(H * f);
+    const x = o.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, o.width, o.height); x.drawImage(fullImg, ox * f, oy * f, iw * k * f, ih * k * f);
+    loadImage(o.toDataURL('image/jpeg', 0.92)).then(im => { im.dataset.name = sourceImg.dataset.name; sourceImg = im; renderStyleThumbs(); convert(); });
+  } }]);
+  setA(1);
+}
+$('btnCrop').onclick = openCrop;
 
 async function downscaleDataUrl(src, max = 1600) {
   const im = await loadImage(src);
@@ -343,12 +566,14 @@ async function useImage(src, name) {
   const small = await downscaleDataUrl(src);
   sourceImg = await loadImage(small);
   sourceImg.dataset.name = name || 'Bild';
+  fullImg = sourceImg;
+  textMode = false;
   S.placement = null;
+  if (sourceImg.naturalWidth < 40 || sourceImg.naturalHeight < 40) throw new Error('Das Bild ist zu klein');
+  $('traceBox').hidden = false;
   renderTrace();
-  const d = traceImage(sourceImg, S.trace, S.pens);
-  d.name = sourceImg.dataset.name;
-  S.colorMap = {};
-  await setDesign(d, { imageSrc: small, kind: 'image' });
+  renderStyleThumbs();
+  await convert();
 }
 
 function readFile(file, asText) {
@@ -362,7 +587,7 @@ function readFile(file, asText) {
 
 async function useSvgText(text, name) {
   const d = importSVG(text, name);
-  sourceImg = null;
+  sourceImg = fullImg = null; textMode = false; traceRun++;
   await setDesign(d, { kind: 'svg' });
 }
 
@@ -395,11 +620,12 @@ $('btnCamImg').onclick = async () => {
   const v = document.createElement('video');
   v.playsInline = true; v.muted = true;
   box.appendChild(v);
-  let stream = null;
+  let stream = null, facing = 'environment';
   const stop = () => { if (stream) stream.getTracks().forEach(t => t.stop()); };
   modal.closeCb = stop;
-  modal('Foto für die Umwandlung', box, [
+  modal('Foto aufnehmen', box, [
     { label: 'Abbrechen' },
+    { label: 'Umdrehen', onClick: () => { facing = facing === 'user' ? 'environment' : 'user'; open(); return false; } },
     {
       label: 'Aufnehmen', cls: 'primary', onClick: () => {
         if (!v.videoWidth) return false;
@@ -410,13 +636,18 @@ $('btnCamImg').onclick = async () => {
       },
     },
   ]);
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-    v.srcObject = stream; await v.play();
-  } catch (e) {
-    $('modal').hidden = true; stop();
-    toast('Kamera nicht verfügbar. Nimm „Bild umwandeln“.', true);
-  }
+  const open = async () => {
+    try {
+      stop();
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 1920 } }, audio: false });
+      if ($('modal').hidden) { stop(); return; }
+      v.srcObject = stream; await v.play();
+    } catch (e) {
+      $('modal').hidden = true; stop();
+      toast('Kamera nicht verfügbar. Nimm ein Bild aus der Galerie.', true);
+    }
+  };
+  open();
 };
 
 function renderSamples() {
@@ -431,7 +662,7 @@ function renderSamples() {
     img.alt = '';
     const t = document.createElement('span'); t.textContent = s.name;
     b.append(img, t);
-    b.onclick = () => { S.placement = null; useSvgText(svg, s.name); };
+    b.onclick = () => { S.placement = null; useSvgText(svg, s.name); $('tab-motiv').scrollTo({ top: 0, behavior: 'smooth' }); };
     el.appendChild(b);
   }
 }
@@ -446,37 +677,54 @@ function makePlan(placement) {
   return buildPlan(design, placement || S.placement, S.pens, S.colorMap, planOptions(), S.geom, S.robot, S.extra);
 }
 function replanNow() {
-  if (!design || !S.placement) { plan = null; updateScenes(); return; }
+  if (!design || !S.placement) { plan = null; tline = null; updateScenes(); renderStage(); return; }
   try {
     plan = makePlan();
     planPlacement = { ...S.placement };
-    planEst = estimatePlan(plan, S.gcode, S.robot);
+    tline = buildTimeline(plan, S.gcode, S.conn.budget);
   } catch (e) {
     console.error(e);
     toast('Planung fehlgeschlagen: ' + e.message, true);
-    plan = null;
+    plan = null; tline = null;
   }
+  simTime = null; stopSim();
   updateScenes();
+  renderStage();
 }
 
 function sceneBase() {
   return {
     geom: S.geom, robot: S.robot, limits: S.limits, design, placement: S.placement, planPlacement,
-    plan, penWidth: S.view.penWidth, showTravel: S.view.showTravel,
+    plan, timeline: tline, penWidth: S.view.penWidth, showTravel: S.view.showTravel,
     outside: plan ? plan.stats.outside > 0 : false,
   };
 }
 
+let stageDesign = null;
+function renderStage() {
+  if (!stage) return;
+  stage.set(plan, tline, S.view.penWidth, design !== stageDesign && currentTab === 'motiv');
+  stageDesign = design;
+  $('readout').hidden = !tline || !plan.stats.drawn;
+  $('stageEmpty').hidden = !!design;
+  if (!tline) return;
+  const bb = design.bbox, h = S.placement.width * (bb.y1 - bb.y0) / Math.max(1e-6, bb.x1 - bb.x0);
+  $('roTime').textContent = 'ca. ' + fmtTime(tline.total);
+  const l = plan.stats.lifts;
+  $('roFacts').textContent = `${nf(S.placement.width / 10)} × ${nf(h / 10)} cm, ${nf(plan.stats.drawn / 1000, 1)} m Linie, ${l === 1 ? 'ein Zug' : nf(l) + ' Züge'}`;
+}
+
 function updateScenes() {
-  if (wall) wall.setScene({ ...sceneBase(), progressStep: simStep });
-  if (ar) ar.planChanged();
+  if (wall) wall.setScene({ ...sceneBase(), progressStep: simStep() });
+  simUi();
   renderPlacementFields();
   renderStats();
   if (currentTab === 'draw') renderDraw();
 }
 
 // ---------------- Wand ----------------
-let simStep = null, simTimer = null;
+let simTime = null, simTimer = null; // Sekunden seit Malbeginn, null = Endbild
+const simStep = () => simTime === null || !tline ? null : stepAt(tline, simTime);
 function renderPlacementFields(live) {
   const pl = live || S.placement;
   const on = !!(design && pl);
@@ -487,7 +735,6 @@ function renderPlacementFields(live) {
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = Math.round(v); };
   set('plW', pl.width); set('plH', pl.width * aspect); set('plR', pl.rotation || 0);
   set('plX', pl.cx); set('plY', pl.cy);
-  $('arSize').textContent = `${nf(pl.width / 10, 1)} × ${nf(pl.width * aspect / 10, 1)} cm`;
 }
 function bindPlacementField(id, fn) {
   $(id).onchange = () => {
@@ -524,37 +771,44 @@ $('btnFlip').onclick = () => { if (!S.placement) return; S.placement.flipX = !S.
 $('btnFitView').onclick = () => { wall.fit(); wall.draw(); };
 $('btnTravel').onclick = () => { S.view.showTravel = !S.view.showTravel; $('btnTravel').classList.toggle('on', S.view.showTravel); save(); updateScenes(); };
 
+const simShow = () => { wall.setScene({ ...sceneBase(), progressStep: simStep() }); simUi(); };
+const simSpeed = () => { const m = Math.log(Math.max(10, (tline ? tline.total : 600) / 3)); return Math.exp(m * S.view.simSpeed / 100); };
+function simUi() {
+  const r = $('simRange'), T = tline ? tline.total : 0, end = simTime === null;
+  if (document.activeElement !== r || simTimer) r.value = end ? 1000 : Math.round(simTime / Math.max(1, T) * 1000);
+  fillRange(r);
+  $('simTime').textContent = !tline ? 'Kein Motiv' : end ? 'ca. ' + fmtTime(T) : fmtTime(simTime);
+  let l = '';
+  if (tline && !end) {
+    const st = plan.steps[Math.min(plan.steps.length - 1, Math.floor(simStep()))];
+    l = `von ${fmtTime(T)}` + (st && st.k === 'pen' ? ', Stiftwechsel' : '');
+  } else if (tline) l = 'Endergebnis';
+  $('simLabel').textContent = l;
+  $('simSpeedOut').textContent = '×' + nf(simSpeed());
+  fillRange($('simSpeed'));
+}
 $('simRange').oninput = () => {
   stopSim();
   const v = +$('simRange').value;
-  simStep = v >= 1000 || !plan ? null : v / 1000 * plan.steps.length;
-  wall.setScene({ ...sceneBase(), progressStep: simStep });
-  simLabel();
+  simTime = v >= 1000 || !tline ? null : v / 1000 * tline.total;
+  simShow();
 };
-function simLabel() {
-  if (!plan || simStep === null) { $('simLabel').textContent = 'Ablauf'; return; }
-  const k = Math.floor(simStep);
-  const st = plan.steps[Math.min(k, plan.steps.length - 1)];
-  const ps = st && st.pass !== undefined ? plan.passes[st.pass] : null;
-  $('simLabel').textContent = ps ? ps.name : '';
-}
-function stopSim() { if (simTimer) { cancelAnimationFrame(simTimer); simTimer = null; $('btnSim').textContent = '▶'; } }
+$('simSpeed').value = S.view.simSpeed;
+$('simSpeed').oninput = () => { S.view.simSpeed = +$('simSpeed').value; save(); simUi(); };
+$('btnSimEnd').onclick = () => { stopSim(); simTime = null; simShow(); };
+function simIcon(on) { $('simIcon').setAttribute('d', on ? 'M8 5v14M16 5v14' : 'M8 5l11 7-11 7z'); $('btnSim').setAttribute('aria-label', on ? 'Pause' : 'Ablauf abspielen'); }
+function stopSim() { if (simTimer) { cancelAnimationFrame(simTimer); simTimer = null; simIcon(false); } }
 $('btnSim').onclick = () => {
-  if (!plan) return;
+  if (!tline) return;
   if (simTimer) { stopSim(); return; }
-  $('btnSim').textContent = '❚❚';
-  const n = plan.steps.length;
-  let t0 = null;
-  const from = simStep === null ? 0 : simStep;
-  const dur = 9000;
+  if (simTime === null) simTime = 0;
+  simIcon(true);
+  let last = null;
   const tick = (ts) => {
-    if (t0 === null) t0 = ts;
-    const s = from + (ts - t0) / dur * n;
-    if (s >= n) { simStep = null; $('simRange').value = 1000; stopSim(); wall.setScene({ ...sceneBase(), progressStep: null }); simLabel(); return; }
-    simStep = s;
-    $('simRange').value = Math.round(s / n * 1000);
-    wall.setScene({ ...sceneBase(), progressStep: simStep });
-    simLabel();
+    if (last !== null) simTime += Math.min(0.1, (ts - last) / 1000) * simSpeed();
+    last = ts;
+    if (!tline || simTime >= tline.total) { simTime = null; stopSim(); simShow(); return; }
+    simShow();
     simTimer = requestAnimationFrame(tick);
   };
   simTimer = requestAnimationFrame(tick);
@@ -569,15 +823,12 @@ function renderStats() {
   const bb = design.bbox;
   const h = S.placement.width * (bb.y1 - bb.y0) / Math.max(1e-6, bb.x1 - bb.x0);
   const items = [
-    ['Größe', `${nf(S.placement.width / 10, 1)} × ${nf(h / 10, 1)} cm`],
-    ['Strichlänge', `${nf(s.drawn / 1000, 1)} m`],
-    ['Dauer ca.', fmtTime(planEst.time + Math.ceil(planEst.bytes / S.conn.budget) * 1.2)],
+    ['Größe', `${nf(S.placement.width / 10)} × ${nf(h / 10)} cm`],
+    ['Linie', `${nf(s.drawn / 1000, 1)} m`],
     ['Absetzen', nf(s.lifts)],
-    ['Stiftwechsel', nf(s.changes)],
-    ['Pakete', nf(Math.ceil(planEst.bytes / S.conn.budget))],
   ];
   el.innerHTML = items.map(([k, v]) => `<div class="stat"><b>${v}</b><span>${k}</span></div>`).join('')
-    + (s.outside ? `<div class="stat bad"><b>${nf(s.outside)} Punkte</b><span>außerhalb des sicheren Bereichs</span></div>` : '');
+    + (s.outside ? `<div class="stat bad"><b>Ragt aus dem sicheren Bereich</b><span>Kleiner machen oder verschieben, sonst können die Fäden überspannen.</span></div>` : '');
   plan.passes.forEach(p => {
     if (!p.strokes.length) return;
     const c = document.createElement('span');
@@ -589,24 +840,32 @@ function renderStats() {
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 
 // ---------------- AR ----------------
-function arUi() {
-  const live = ar.mode === 'live';
-  const tapping = ar.tapStep > 0;
-  $('arShot').hidden = !live;
-  $('arCam').hidden = live;
-  $('arRedo').hidden = ar.mode !== 'photo' || tapping;
-  $('arSkip').hidden = ar.tapStep !== 3;
-  $('arEmpty').hidden = ar.mode !== 'none';
-  if (ar.mode === 'none') ar.setHint('');
-  else if (ar.mode === 'photo' && !design && !tapping) ar.setHint('Wähle unter „Motiv“ etwas aus, dann erscheint es hier an der Wand.');
+function renderAr() {
+  $('arInfo').textContent = design ? `${design.name}, ${nf(S.placement.width / 10)} cm breit` : 'Noch kein Motiv gewählt. Die Haken kannst du trotzdem schon ausmessen.';
 }
-$('arCam').onclick = async () => { try { await ar.startCamera(); } catch (e) { toast(e.message || 'Kamera nicht erlaubt', true); } arUi(); };
-$('arShot').onclick = () => { ar.capture(); arUi(); };
-$('arLoad').onclick = () => $('fileAr').click();
-$('fileAr').onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { await ar.loadFile(f); arUi(); } };
-$('arRedo').onclick = () => { ar.beginRegistration(); arUi(); };
-$('arSkip').onclick = () => { ar.skipRobotPoint(); arUi(); };
-$('arOpacity').oninput = () => { ar.opacity = $('arOpacity').value / 100; ar.draw(); };
+$('arStart').onclick = () => {
+  const p = robotPos(), g = S.geom;
+  const o = { anchor: g.anchorDistance, gondola: g.gondolaWidth, startX: p.x, startY: p.y, pen: S.view.penWidth, ...S.limits };
+  if (plan && tline && plan.stats.drawn) {
+    const bb = design.bbox;
+    Object.assign(o, { placement: S.placement, aspect: (bb.y1 - bb.y0) / Math.max(1e-6, bb.x1 - bb.x0), colors: plan.passes.map(q => q.color), data: packTimeline(tline, plan.start) });
+  }
+  if (dev.native('openAr', JSON.stringify(o)) === null) toast('Live-AR gibt es nur in der Android-App.', true);
+};
+window.onArResult = (r) => {
+  const y = robotPos().y;
+  if (r.adopted) S.geom.anchorDistance = Math.round(r.anchor);
+  const A = S.geom.anchorDistance;
+  if (r.robot || S.robot.L + S.robot.R < A + 60) {
+    const l = lengthsAt(S.geom, r.robot ? r.robot.x : A / 2, r.robot ? r.robot.y : Math.max(300, y));
+    S.robot.L = round2(l.L); S.robot.R = round2(l.R);
+  }
+  if (r.placement && design) S.placement = { ...S.placement, ...r.placement, width: Math.round(r.placement.width) };
+  save(); renderDevice(); replanNow();
+  if (wall) wall.fitted = false;
+  showTab('wand');
+  toast(r.adopted || r.robot ? 'Übernommen. Vor dem Malen bitte noch mit dem Maßband prüfen.' : 'Position übernommen');
+};
 
 // ---------------- Zeichnen ----------------
 function renderDraw() {
@@ -616,7 +875,7 @@ function renderDraw() {
   if (plan) {
     const bb = design.bbox;
     const h = S.placement.width * (bb.y1 - bb.y0) / Math.max(1e-6, bb.x1 - bb.x0);
-    f.innerHTML = `${nf(S.placement.width / 10, 1)} × ${nf(h / 10, 1)} cm, ${nf(plan.stats.drawn / 1000, 1)} m Linie<br>Dauer ca. ${fmtTime(planEst.time + Math.ceil(planEst.bytes / S.conn.budget) * 1.2)}`;
+    f.innerHTML = `${nf(S.placement.width / 10, 1)} × ${nf(h / 10, 1)} cm, ${nf(plan.stats.drawn / 1000, 1)} m Linie<br>ca. ${fmtTime(tline.total)}`;
   } else f.textContent = 'Wähle zuerst ein Motiv.';
   const pn = $('penNeeded');
   pn.innerHTML = '';
@@ -661,7 +920,7 @@ function startRunner(p, label, after) {
       dev.native('notifyUser', 'Stift tauschen: ' + sw.name);
     },
   });
-  jobView.setScene({ ...sceneBase(), plan: p, design: null, placement: null, progressStep: 0 });
+  jobView.setScene({ ...sceneBase(), plan: p, timeline: buildTimeline(p, S.gcode, S.conn.budget), design: null, placement: null, progressStep: 0 });
   jobView.fitted = false; jobView.fit();
   $('jobPanel').hidden = false;
   requestAnimationFrame(() => $('jobPanel').scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -719,7 +978,7 @@ $('btnStart').onclick = async () => {
     if (!(await confirmBox('Noch nicht alles abgehakt', 'Wandmaße und Stifte sind nicht bestätigt. Falsche Maße verzerren das Bild oder fahren den Roboter an den Rand.', 'Trotzdem starten'))) return;
   }
   const p = makePlan();
-  if (p.stats.outside > 0 && !(await confirmBox('Außerhalb des sicheren Bereichs', `${nf(p.stats.outside)} Punkte liegen außerhalb des grün gestrichelten Bereichs. Der Roboter könnte anstoßen oder die Fäden zu stark spannen.`, 'Trotzdem starten'))) return;
+  if (p.stats.outside > 0 && !(await confirmBox('Außerhalb des sicheren Bereichs', `${nf(p.stats.outside)} Punkte liegen außerhalb des gestrichelten Bereichs. Der Roboter könnte anstoßen oder die Fäden zu stark spannen.`, 'Trotzdem starten'))) return;
   plan = p; planPlacement = { ...S.placement };
   updateScenes();
   startRunner(p, 'Zeichnung');
@@ -791,7 +1050,7 @@ $('btnPosApply').onclick = () => {
 };
 $('connHost').onchange = () => { S.conn.host = $('connHost').value.trim() || '192.168.240.1'; dev.setConnection(S.conn.host, S.conn.port); save(); pollNow(); };
 $('connPort').onchange = () => { S.conn.port = parseInt($('connPort').value, 10) || 8888; dev.setConnection(S.conn.host, S.conn.port); save(); pollNow(); };
-$('budget').onchange = () => { S.conn.budget = parseInt($('budget').value, 10) || 1300; save(); renderStats(); };
+$('budget').onchange = () => { S.conn.budget = parseInt($('budget').value, 10) || 1300; save(); replan(); };
 $('btnWifi').onclick = () => { if (dev.native('openWifiSettings') === null) toast('Öffne die WLAN-Einstellungen am Handy'); };
 $('btnReconnect').onclick = () => { dev.native('rebindWifi'); pollNow(); };
 
@@ -839,7 +1098,7 @@ function renderPens() {
     const col = document.createElement('input');
     col.type = 'color'; col.value = toHex(parseColor(p.color) || [0, 0, 0]);
     col.oninput = () => { p.color = col.value; cap.style.background = col.value; };
-    col.onchange = () => { save(); replan(); drawDesignThumb($('designThumb'), design, { colorFor: thumbColor }); };
+    col.onchange = () => { save(); replan(); };
     row.append(cap, name, col);
     el.appendChild(row);
   });
@@ -1009,13 +1268,7 @@ function init() {
     get allowRotate() { return S.view.rotGesture; },
   });
   jobView = new WallView($('jobCanvas'), { interactive: false, fitPlan: true });
-  ar = new ARView($('tab-ar'), {
-    getScene: () => sceneBase(),
-    onPlacementLive: (pl) => renderPlacementFields(pl),
-    onPlacement: (pl) => { S.placement = { ...pl }; save(); replanNow(); },
-    allowRotate: () => S.view.rotGesture,
-    onArState: () => arUi(),
-  });
+  stage = new Stage($('stageCanvas'));
   $('btnTravel').classList.toggle('on', S.view.showTravel);
   renderSamples();
   renderTrace();
@@ -1024,14 +1277,19 @@ function init() {
   renderMotiv();
   const ver = dev.native('appVersion');
   $('appVer').textContent = ver ? 'v' + ver : '';
-  ar.restore().then(() => arUi());
   // letztes Motiv wiederherstellen
   getBlob('design').then(async (saved) => {
     if (saved && saved.design) {
       if (saved.kind === 'image' && saved.image) {
-        try { sourceImg = await loadImage(saved.image); sourceImg.dataset.name = saved.design.name; renderTrace(); } catch (e) { sourceImg = null; }
+        try {
+          sourceImg = await loadImage(saved.image); sourceImg.dataset.name = saved.design.name;
+          fullImg = saved.full ? await loadImage(saved.full) : sourceImg;
+          renderTrace(); renderStyleThumbs();
+        } catch (e) { sourceImg = fullImg = null; }
       }
+      if (saved.kind === 'text') { textMode = true; $('textIn').value = S.text.text; }
       await setDesign(saved.design, { keepPlacement: true, noPersist: true, kind: saved.kind });
+      if (textMode) { renderFonts(); renderTextOptions(); }
     } else updateScenes();
   });
   pollNow();

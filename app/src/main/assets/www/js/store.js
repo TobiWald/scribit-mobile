@@ -1,6 +1,6 @@
 // Speicherung: Einstellungen in localStorage, große Dinge (Fotos, Motive) in IndexedDB.
 
-const KEY = 'scribit-mobile-v1';
+const KEY = 'scribit-mobile-v2';
 
 export function loadSettings() {
   try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; }
@@ -15,7 +15,7 @@ function db() {
   if (dbp) return dbp;
   dbp = new Promise((resolve, reject) => {
     try {
-      const r = indexedDB.open('scribit-mobile', 1);
+      const r = indexedDB.open('scribit-mobile-2', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('kv');
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);

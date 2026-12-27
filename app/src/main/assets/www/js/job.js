@@ -68,7 +68,7 @@ export class JobRunner {
     };
   }
 
-  avgChunkTime() { return this.chunks ? (this.cumTime[this.i] / this.chunks) : 20; }
+  avgChunkTime() { return this.chunks && this.i ? (this.cumTime[this.i] / this.chunks) : 25; }
 
   async start() {
     this.startTime = Date.now();

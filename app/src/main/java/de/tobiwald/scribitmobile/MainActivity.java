@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE = 12;
     private static final int REQ_CAMERA = 13;
     private static final int REQ_NOTIFY = 14;
+    private static final int REQ_AR = 15;
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
 
     private WebView web;
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
+        web.setBackgroundColor(0xFF0A0C0F);
         setContentView(web);
 
         WebSettings s = web.getSettings();
@@ -281,7 +283,7 @@ public class MainActivity extends Activity {
                 pendingPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
             } else {
                 pendingPermission.deny();
-                Toast.makeText(this, "Ohne Kamera-Erlaubnis geht nur „Foto laden“.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Ohne Kamera-Erlaubnis kannst du nur Bilder aus der Galerie nehmen.", Toast.LENGTH_LONG).show();
             }
             pendingPermission = null;
         }
@@ -297,6 +299,10 @@ public class MainActivity extends Activity {
             }
             if (fileCallback != null) fileCallback.onReceiveValue(result);
             fileCallback = null;
+        } else if (requestCode == REQ_AR) {
+            ArActivity.payload = null;
+            String r = resultCode == RESULT_OK && data != null ? data.getStringExtra(ArActivity.EXTRA_RESULT) : null;
+            if (r != null) callJs("window.onArResult && window.onArResult(" + r + ")");
         } else if (requestCode == REQ_SAVE) {
             final String text = pendingSaveText;
             pendingSaveText = null;
@@ -468,6 +474,16 @@ public class MainActivity extends Activity {
                     pendingSaveText = null;
                     Toast.makeText(MainActivity.this, "Speichern nicht möglich", Toast.LENGTH_LONG).show();
                 }
+            });
+            return true;
+        }
+
+        /** Live-AR öffnen. Ergebnis kommt über window.onArResult zurück. */
+        @JavascriptInterface
+        public boolean openAr(final String json) {
+            ui.post(() -> {
+                ArActivity.payload = json;
+                startActivityForResult(new Intent(MainActivity.this, ArActivity.class), REQ_AR);
             });
             return true;
         }

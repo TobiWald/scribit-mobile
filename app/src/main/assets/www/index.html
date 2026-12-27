@@ -3,63 +3,78 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0a0c0f">
 <title>Scribit Mobile</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 4 L16 19 L29 4" fill="none" stroke="currentColor" stroke-width="2"/><rect x="11" y="16" width="10" height="10" rx="3" fill="currentColor"/><path d="M8 29 Q 16 23 24 29" fill="none" stroke="#d32f2f" stroke-width="2.2" stroke-linecap="round"/></svg>
-    <span>Scribit Mobile</span>
-  </div>
+  <div class="brand">Scribit <b>Mobile</b></div>
   <button id="connChip" class="conn off" type="button"><span class="dot"></span><span class="lbl">Nicht verbunden</span></button>
 </header>
 
 <main>
   <!-- MOTIV -->
   <section id="tab-motiv" class="tab active">
-    <div class="pad">
-      <div class="import">
-        <button class="btn primary" id="btnOpenSvg" type="button">SVG öffnen</button>
-        <button class="btn" id="btnOpenImg" type="button">Bild umwandeln</button>
-        <button class="btn" id="btnCamImg" type="button">Foto machen</button>
+    <div class="stage" id="stage">
+      <canvas id="stageCanvas" aria-label="Vorschau des Motivs, antippen spielt den Ablauf ab"></canvas>
+      <div class="stage-empty" id="stageEmpty">
+        <h1>Was soll an die Wand?</h1>
+        <p>Nimm ein Foto, schreib etwas oder öffne eine SVG-Datei.</p>
       </div>
-      <div class="design-card">
-        <canvas id="designThumb" class="thumb"></canvas>
-        <div class="design-meta">
-          <div id="designName" class="design-name">Noch kein Motiv</div>
-          <div id="designInfo" class="muted">Öffne eine SVG, wandle ein Foto um oder nimm ein Beispiel.</div>
-        </div>
+      <div class="readout" id="readout" hidden>
+        <div class="big" id="roTime"></div>
+        <div class="sub" id="roFacts"></div>
+      </div>
+    </div>
+    <div class="pad">
+      <div class="sources">
+        <button id="btnOpenImg" type="button"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 3.5 2.6L16 12l4.5 4"/></svg>Bild</button>
+        <button id="btnCamImg" type="button"><svg viewBox="0 0 24 24"><path d="M4 8.5h3.6L9 6h6l1.400 2.500H20v10H4z"/><circle cx="12" cy="13" r="3.300"/></svg>Kamera</button>
+        <button id="btnText" type="button"><svg viewBox="0 0 24 24"><path d="M3 16c3 0 5-10 7-10s-3 11 0 11 3-6 5-6-2 6 0 6 4-3 6-3"/></svg>Text</button>
+        <button id="btnOpenSvg" type="button"><svg viewBox="0 0 24 24"><path d="M5 18C5 9 19 15 19 6"/><rect x="3" y="16" width="4" height="4" rx="1"/><rect x="17" y="4" width="4" height="4" rx="1"/></svg>SVG</button>
       </div>
       <div id="warnings"></div>
 
       <section class="panel" id="traceBox" hidden>
-        <h3>Bild in Linien umwandeln</h3>
-        <div class="seg" id="traceMode">
-          <button data-v="outline" type="button">Linien</button>
-          <button data-v="hatch" type="button">Schraffur</button>
-          <button data-v="color" type="button">Farben</button>
-        </div>
+        <div class="panel-head"><h2>Stil</h2><button class="link" id="btnCrop" type="button">Zuschneiden</button></div>
+        <div class="styles" id="styles"></div>
         <p class="hint" id="traceModeHint"></p>
+        <div class="seg" id="rowDir" hidden>
+          <button data-v="0" type="button">Waagerecht</button><button data-v="90" type="button">Senkrecht</button><button data-v="45" type="button">Diagonal</button>
+        </div>
         <div class="sliders" id="traceSliders"></div>
         <div class="toggles" id="traceToggles"></div>
       </section>
 
-      <section class="panel" id="colorBox" hidden>
-        <h3>Farben auf Stifte verteilen</h3>
-        <p class="hint">Jede Farbe im Motiv bekommt einen Stiftplatz. Ähnliche Farben werden automatisch zugeordnet.</p>
-        <div id="colorList" class="color-list"></div>
+      <section class="panel" id="textBox" hidden>
+        <h2>Text</h2>
+        <textarea id="textIn" rows="2" placeholder="Schreib etwas …" aria-label="Text für die Wand"></textarea>
+        <div class="seg" id="fontGroup">
+          <button data-v="script" type="button">Schreibschrift</button><button data-v="single" type="button">Einstrich</button><button data-v="outline" type="button">Umriss</button>
+        </div>
+        <div class="fonts" id="fonts"></div>
+        <div class="toggles" id="textToggles"></div>
+        <div class="seg" id="textAlign">
+          <button data-v="left" type="button">Links</button><button data-v="center" type="button">Mitte</button><button data-v="right" type="button">Rechts</button>
+        </div>
+        <div class="sliders" id="textSliders"></div>
       </section>
 
-      <section class="panel" id="drawWhatBox" hidden>
-        <h3>Was gezeichnet wird</h3>
+      <details class="panel" id="colorBox" hidden>
+        <summary>Farben und Stifte</summary>
+        <div id="colorList" class="color-list"></div>
+      </details>
+
+      <details class="panel" id="drawWhatBox" hidden>
+        <summary>Feinheiten</summary>
         <div class="toggles" id="planToggles"></div>
         <div class="sliders" id="planSliders"></div>
-      </section>
+      </details>
 
-      <section class="panel">
-        <h3>Beispiele</h3>
+      <section class="panel bare">
+        <h2>Beispiele</h2>
         <div class="samples" id="samples"></div>
       </section>
     </div>
@@ -70,60 +85,57 @@
     <div class="wall-wrap">
       <canvas id="wallCanvas"></canvas>
       <div class="wall-tools">
-        <button class="icon-btn" id="btnFitView" type="button" title="Ganze Wand">⤢</button>
-        <button class="icon-btn" id="btnTravel" type="button" title="Leerfahrten zeigen"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 18 C 8 6, 16 18, 20 6" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/></svg></button>
+        <button class="icon-btn" id="btnTravel" type="button" aria-label="Leerfahrten zeigen"><svg viewBox="0 0 24 24"><path d="M4 18C8 6 16 18 20 6" stroke-dasharray="3 3"/></svg></button>
+        <button class="icon-btn" id="btnFitView" type="button" aria-label="Ganze Wand zeigen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
       </div>
     </div>
     <div class="sheet">
-      <div class="wall-legend" id="wallLegend"></div>
-      <div class="field-row">
-        <label class="f"><span>Breite</span><input type="number" id="plW" inputmode="decimal" step="10"><em>mm</em></label>
-        <label class="f"><span>Höhe</span><input type="number" id="plH" inputmode="decimal" step="10"><em>mm</em></label>
-        <label class="f"><span>Drehung</span><input type="number" id="plR" inputmode="decimal" step="5"><em>°</em></label>
+      <div class="player">
+        <button class="play" id="btnSim" type="button" aria-label="Ablauf abspielen"><svg viewBox="0 0 24 24"><path id="simIcon" d="M8 5l11 7-11 7z"/></svg></button>
+        <div class="player-main">
+          <div class="player-top"><span id="simTime" class="big"></span><span id="simLabel" class="muted"></span></div>
+          <input type="range" id="simRange" min="0" max="1000" value="1000" aria-label="Zeitpunkt der Zeichnung">
+        </div>
       </div>
-      <div class="field-row">
-        <label class="f"><span>Mitte X</span><input type="number" id="plX" inputmode="decimal" step="10"><em>mm</em></label>
-        <label class="f"><span>Mitte Y</span><input type="number" id="plY" inputmode="decimal" step="10"><em>mm</em></label>
-        <label class="f check"><input type="checkbox" id="plRotGesture"><span>Mit 2 Fingern drehen</span></label>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btnCenterRobot" type="button">Auf Roboter zentrieren</button>
-        <button class="btn" id="btnFitArea" type="button">Größtmöglich</button>
+      <div class="speed"><span>Tempo</span><input type="range" id="simSpeed" min="0" max="100" value="70" aria-label="Wiedergabetempo"><output id="simSpeedOut"></output><button class="link" id="btnSimEnd" type="button">Endbild</button></div>
+      <div id="planStats" class="stats"></div>
+      <div class="btn-row three">
+        <button class="btn" id="btnCenterRobot" type="button">Zum Roboter</button>
+        <button class="btn" id="btnFitArea" type="button">Maximal</button>
         <button class="btn" id="btnFlip" type="button">Spiegeln</button>
       </div>
-      <div class="sim">
-        <button class="icon-btn" id="btnSim" type="button" title="Ablauf abspielen">▶</button>
-        <input type="range" id="simRange" min="0" max="1000" value="1000">
-        <span id="simLabel" class="muted">Ablauf</span>
-      </div>
-      <div id="planStats" class="stats"></div>
+      <details>
+        <summary>Genaue Maße</summary>
+        <div class="field-row">
+          <label class="f"><span>Breite</span><input type="number" id="plW" inputmode="decimal" step="10"><em>mm</em></label>
+          <label class="f"><span>Höhe</span><input type="number" id="plH" inputmode="decimal" step="10"><em>mm</em></label>
+          <label class="f"><span>Drehung</span><input type="number" id="plR" inputmode="decimal" step="5"><em>°</em></label>
+        </div>
+        <div class="field-row">
+          <label class="f"><span>Mitte von links</span><input type="number" id="plX" inputmode="decimal" step="10"><em>mm</em></label>
+          <label class="f"><span>Mitte von oben</span><input type="number" id="plY" inputmode="decimal" step="10"><em>mm</em></label>
+        </div>
+        <label class="check-line"><input type="checkbox" id="plRotGesture"><span>Mit zwei Fingern auch drehen</span></label>
+      </details>
+      <div class="wall-legend" id="wallLegend"></div>
     </div>
   </section>
 
   <!-- AR -->
   <section id="tab-ar" class="tab">
-    <div class="ar">
-      <div class="ar-stage">
-        <video playsinline muted hidden></video>
-        <img alt="" hidden>
-        <canvas></canvas>
-        <div class="ar-empty" id="arEmpty">
-          <p>Sieh dir das Motiv direkt an deiner Wand an.</p>
-          <p class="muted">Kamera starten oder ein Foto der Wand laden, dann die zwei Aufhängepunkte antippen. Danach kannst du das Motiv im Bild verschieben und mit zwei Fingern skalieren.</p>
-        </div>
-      </div>
-      <div class="ar-hint"></div>
-      <div class="ar-bar">
-        <button class="btn" id="arCam" type="button">Kamera</button>
-        <button class="btn primary" id="arShot" type="button" hidden>Foto aufnehmen</button>
-        <button class="btn" id="arLoad" type="button">Foto laden</button>
-        <button class="btn" id="arRedo" type="button" hidden>Punkte neu setzen</button>
-        <button class="btn" id="arSkip" type="button" hidden>Überspringen</button>
-      </div>
-      <div class="ar-bar small">
-        <label class="f range"><span>Deckkraft</span><input type="range" id="arOpacity" min="10" max="100" value="90"></label>
-        <span id="arSize" class="muted"></span>
-      </div>
+    <div class="ar-page">
+      <svg class="ar-art" viewBox="0 0 320 250" aria-hidden="true">
+        <path class="w" d="M38 26l244 22v170L38 238z"/>
+        <path class="s" d="M74 62l88 74M246 70l-72 66"/>
+        <circle class="h" cx="74" cy="62" r="6"/><circle class="h" cx="246" cy="70" r="6"/>
+        <circle class="r" cx="168" cy="140" r="17"/><circle class="p" cx="168" cy="140" r="6"/>
+        <path class="i" d="M96 196c16-34 30 22 44-8s22 18 34-6 22 12 38-2"/>
+        <path class="c" d="M20 40V14h26M300 40V14h-26M20 212v26h26M300 212v26h-26"/>
+      </svg>
+      <h1>An deiner Wand ansehen</h1>
+      <p>Live durch die Kamera, in echter Größe. Du setzt die zwei Haken, schiebst das Motiv zurecht und siehst dem Roboter beim Malen zu.</p>
+      <button class="btn primary big" id="arStart" type="button">Kamera starten</button>
+      <p class="muted" id="arInfo"></p>
     </div>
   </section>
 
@@ -139,12 +151,12 @@
       </div>
 
       <section class="panel" id="penCheck">
-        <h3>Stifte einsetzen</h3>
+        <h2>Stifte einsetzen</h2>
         <div id="penNeeded" class="pen-needed"></div>
       </section>
 
       <section class="panel">
-        <h3>Vor dem Start</h3>
+        <h2>Vor dem Start</h2>
         <label class="check-line"><input type="checkbox" id="chkGeom"><span id="chkGeomText">Wandmaße stimmen</span></label>
         <label class="check-line"><input type="checkbox" id="chkPens"><span>Stifte sind wie oben eingesetzt, Kappen ab</span></label>
         <label class="check-line"><input type="checkbox" id="optHome" checked><span>Stiftmechanik vor dem Start kalibrieren (empfohlen)</span></label>
@@ -182,7 +194,7 @@
   <section id="tab-device" class="tab">
     <div class="pad">
       <section class="panel">
-        <h3>Verbindung</h3>
+        <h2>Verbindung</h2>
         <div id="connInfo" class="conn-info">Suche Roboter…</div>
         <p class="hint">Handy mit dem WLAN <b>ScribIt-XXXXXX</b> verbinden (offen oder Passwort <b>ScribItAP314</b>). Die Meldung „Kein Internet“ ist normal, einfach verbunden bleiben.</p>
         <div class="field-row">
@@ -196,12 +208,12 @@
       </section>
 
       <section class="panel">
-        <h3>Wand vermessen</h3>
+        <h2>Wand vermessen</h2>
         <svg class="geo-diagram" viewBox="0 0 320 150" aria-hidden="true">
           <line x1="20" y1="20" x2="300" y2="20" stroke="currentColor" stroke-dasharray="5 4" opacity=".5"/>
           <circle cx="20" cy="20" r="5" fill="currentColor"/><circle cx="300" cy="20" r="5" fill="currentColor"/>
-          <line id="geoL" x1="20" y1="20" x2="160" y2="110" stroke="#8a7f6a" stroke-width="2"/>
-          <line id="geoR" x1="300" y1="20" x2="160" y2="110" stroke="#8a7f6a" stroke-width="2"/>
+          <line id="geoL" x1="20" y1="20" x2="160" y2="110" stroke="currentColor" opacity=".6" stroke-width="2"/>
+          <line id="geoR" x1="300" y1="20" x2="160" y2="110" stroke="currentColor" opacity=".6" stroke-width="2"/>
           <rect id="geoBot" x="148" y="104" width="24" height="24" rx="6" fill="currentColor"/>
           <text x="160" y="14" text-anchor="middle" font-size="11" fill="currentColor">Abstand A</text>
           <text id="geoLt" x="70" y="78" font-size="11" fill="currentColor">L</text>
@@ -222,7 +234,7 @@
       </section>
 
       <section class="panel">
-        <h3>Roboter bewegen</h3>
+        <h2>Roboter bewegen</h2>
         <div class="jog">
           <div class="seg" id="jogStep">
             <button data-v="1" type="button">1</button><button data-v="10" type="button">10</button><button data-v="50" type="button">50</button><button data-v="100" type="button">100 mm</button>
@@ -237,7 +249,7 @@
       </section>
 
       <section class="panel">
-        <h3>Stifte</h3>
+        <h2>Stifte</h2>
         <div id="penSlots" class="pen-slots"></div>
         <div class="btn-row">
           <button class="btn primary" id="btnHomePen" type="button">Stiftmechanik kalibrieren</button>
@@ -266,7 +278,7 @@
       </section>
 
       <section class="panel">
-        <h3>Maßhaltigkeit kalibrieren</h3>
+        <h2>Maßhaltigkeit kalibrieren</h2>
         <p class="hint">Zeichnet ein Quadrat mit Kreuz an der aktuellen Position. Miss danach Breite und Höhe nach, die App korrigiert alle folgenden Zeichnungen.</p>
         <div class="field-row">
           <label class="f"><span>Quadrat</span><input type="number" id="tqSize" value="200" inputmode="decimal"><em>mm</em></label>
@@ -282,7 +294,7 @@
       </section>
 
       <section class="panel">
-        <h3>Erweitert</h3>
+        <h2>Erweitert</h2>
         <div class="sliders" id="advSliders"></div>
         <div class="field-row">
           <label class="f grow"><span>Übertragung</span>
@@ -298,7 +310,7 @@
       </section>
 
       <section class="panel">
-        <h3>G-Code direkt senden</h3>
+        <h2>G-Code direkt senden</h2>
         <textarea id="gcodeIn" rows="5" placeholder="G91&#10;G1 X10 Y-10 F1000"></textarea>
         <div class="btn-row">
           <button class="btn" id="btnSendG" type="button">Senden</button>
@@ -306,22 +318,22 @@
         </div>
       </section>
 
-      <p class="about muted">Scribit Mobile <span id="appVer"></span>. Spricht die lokale HTTP-Schnittstelle der Unbrickit-Firmware (github.com/karimi/unbrickit). Firmware flashen geht weiterhin nur mit Unbrickit am PC.</p>
+      <p class="about muted">Scribit Mobile <span id="appVer"></span>. Schriften: EMS, Hershey, Playwrite und weitere freie Schriften (SIL OFL). Spricht die lokale HTTP-Schnittstelle der Unbrickit-Firmware (github.com/karimi/unbrickit). Firmware flashen geht weiterhin nur mit Unbrickit am PC.</p>
     </div>
   </section>
 </main>
 
 <nav class="tabbar">
-  <button data-tab="motiv" class="active" type="button"><svg viewBox="0 0 24 24"><path d="M4 18c3-8 6 2 9-6s5-2 7-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="6" cy="6" r="2" fill="currentColor"/></svg><span>Motiv</span></button>
-  <button data-tab="wand" type="button"><svg viewBox="0 0 24 24"><path d="M3 4h18M3 4l9 9 9-9" fill="none" stroke="currentColor" stroke-width="2"/><rect x="9" y="12" width="6" height="6" rx="2" fill="currentColor"/></svg><span>Wand</span></button>
-  <button data-tab="ar" type="button"><svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 15l3-5 2 3 1-1 2 3z" fill="currentColor"/></svg><span>AR</span></button>
-  <button data-tab="draw" type="button"><svg viewBox="0 0 24 24"><path d="M5 19l3-1 10-10-2-2L6 16z" fill="currentColor"/><path d="M14 6l2 2" stroke="#fff" stroke-width="1.5"/></svg><span>Zeichnen</span></button>
-  <button data-tab="device" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" stroke="currentColor" stroke-width="2"/></svg><span>Gerät</span></button>
+  <button data-tab="motiv" class="active" type="button"><svg viewBox="0 0 24 24"><path d="M3 17c4-12 6 6 10-4s4 2 8-6"/></svg><span>Motiv</span></button>
+  <button data-tab="wand" type="button"><svg viewBox="0 0 24 24"><path d="M3 4l7 8M21 4l-7 8"/><circle cx="12" cy="15" r="4"/></svg><span>Wand</span></button>
+  <button data-tab="ar" type="button"><svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M12 8l4 2.300v4L12 16.600l-4-2.300v-4z"/></svg><span>AR</span></button>
+  <button data-tab="draw" type="button"><svg viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z"/></svg><span>Zeichnen</span></button>
+  <button data-tab="device" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Gerät</span></button>
 </nav>
 
 <div id="modal" class="modal" hidden>
   <div class="modal-card">
-    <h3 id="modalTitle"></h3>
+    <h2 id="modalTitle"></h2>
     <div id="modalBody"></div>
     <div class="btn-row" id="modalBtns"></div>
   </div>
@@ -330,7 +342,6 @@
 
 <input type="file" id="fileSvg" accept=".svg,image/svg+xml" hidden>
 <input type="file" id="fileImg" accept="image/*" hidden>
-<input type="file" id="fileAr" accept="image/*" hidden>
 
 <script type="module" src="js/main.js"></script>
 </body>

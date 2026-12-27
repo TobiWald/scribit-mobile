@@ -2,7 +2,7 @@ name: APK bauen
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'umbau-**']
   workflow_dispatch:
 
 permissions:
@@ -29,7 +29,7 @@ jobs:
       - name: APK umbenennen
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/ScribitMobile-1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/ScribitMobile-2.0.${{ github.run_number }}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -37,10 +37,11 @@ jobs:
           path: out/*.apk
 
       - name: Als Release veröffentlichen
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Scribit Mobile 1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: Scribit Mobile 2.0.${{ github.run_number }}
           body: |
             Zum Installieren auf dem Handy unten bei **Assets** die APK antippen.
             Beim ersten Mal muss Android die Installation aus dieser Quelle erlauben.
