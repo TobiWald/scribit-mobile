@@ -105,6 +105,8 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
     private boolean retHasNormal;
     private Anchor aLeft, aRight;
     private volatile double measuredMm;
+    /** Nur für den Emulator-Test: feste Wand statt Tracking (Datei „ar-demo“ im App-Ordner). */
+    private boolean demo;
     private double robotMeasX, robotMeasY;
     private final Object lock = new Object();
     private final float[] view = new float[16], proj = new float[16], wall = new float[16];
@@ -168,6 +170,11 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
         root.addView(gl, new FrameLayout.LayoutParams(-1, -1));
         buildUi(root);
         setContentView(root);
+        demo = new java.io.File(getExternalFilesDir(null), "ar-demo").exists();
+        if (demo) {
+            measuredMm = 2400;
+            state = CONFIRM;
+        }
         showState();
     }
 
@@ -951,10 +958,16 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
             drawCamera();
             Camera cam = f.getCamera();
             boolean ok = cam.getTrackingState() == TrackingState.TRACKING;
+            if (demo) ok = true;
             if (ok) {
                 synchronized (lock) {
-                    cam.getProjectionMatrix(proj, 0, 0.05f, 50f);
-                    cam.getViewMatrix(view, 0);
+                    if (demo) {
+                        Matrix.perspectiveM(proj, 0, 62, (float) vw / vh, 0.05f, 50);
+                        Matrix.setLookAtM(view, 0, 0.7f, 0.1f, 3.2f, 0, 0, 0, 0, 1, 0);
+                    } else {
+                        cam.getProjectionMatrix(proj, 0, 0.05f, 50f);
+                        cam.getViewMatrix(view, 0);
+                    }
                     updateWall();
                     if (state == LEFT || state == RIGHT || state == ROBOT) aim(f, cam);
                 }
@@ -994,8 +1007,9 @@ public class ArActivity extends Activity implements GLSurfaceView.Renderer {
 
     /** Wandebene aus den zwei Haken und der Schwerkraft; folgt den Ankern, wenn ARCore nachbessert. */
     private void updateWall() {
-        if (aLeft == null || aRight == null) return;
-        float[] l = aLeft.getPose().getTranslation(), r = aRight.getPose().getTranslation();
+        if (!demo && (aLeft == null || aRight == null)) return;
+        float[] l = demo ? new float[]{-1.2f, 0.9f, 0} : aLeft.getPose().getTranslation();
+        float[] r = demo ? new float[]{1.2f, 0.9f, 0} : aRight.getPose().getTranslation();
         double dx = r[0] - l[0], dz = r[2] - l[2], d = Math.hypot(dx, dz);
         if (d < 0.05) return;
         dx /= d;

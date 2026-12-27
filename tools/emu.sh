@@ -25,13 +25,13 @@ adb shell am start -W -n $P/.MainActivity; sleep 9; s 01-start
 p 540 1960; sleep 7; s 02-herz
 p 324 2250; sleep 3; s 03-wand
 p 540 2250; sleep 2; s 04-ar; p 540 1770; p 540 1850; sleep 12; s 05-arcore
-walk() { adb emu automation play Walk_to_image_room; }
-walk; sleep 9; s 06-gelaufen
-tap "Hier setzen"; s 07-links
-walk; for i in 1 2 3 4 5; do sleep 1; tap "Hier setzen"; done; s 08-rechts
-walk; for i in 1 2 3; do sleep 1; tap "Hier setzen"; done; s 09-rechts
-tap "Gemessenen"; s 10-roboter; tap "Überspringen"; s 11-ansicht
-walk; sleep 8; s 12-ansicht; tap "Abspielen"; sleep 5; s 13-spielt; walk; sleep 4; s 14-spielt
+adb shell input keyevent 4; sleep 2
+adb shell mkdir -p /sdcard/Android/data/$P/files; adb shell touch /sdcard/Android/data/$P/files/ar-demo; adb shell ls -la /sdcard/Android/data/$P/files
+p 540 1770; p 540 1850; sleep 6; s 06-abstand
+tap "Gemessenen"; s 07-roboter; tap "Überspringen"; s 08-ansicht
+tap "Abspielen"; sleep 3; s 09-spielt; sleep 3; s 10-spielt
+adb shell input swipe 540 1000 700 800 600; sleep 1; s 11-verschoben
+tap "Endbild"; s 12-endbild; tap "Übernehmen"; sleep 3; s 13-wand
 adb logcat -d | grep -E "ScribitAR|AndroidRuntime|chromium.*CONSOLE|ARCore.*E |FATAL" | tail -80 > shots/log.txt
 adb logcat -d | grep -v -E 'uiautomator|OomAdj' > shots/log-voll.txt; adb logcat -b crash -d > shots/crash.txt; adb logcat -b events -d | grep -iE 'am_(crash|anr|proc_died|kill)|finish' > shots/events.txt
 exit 0
