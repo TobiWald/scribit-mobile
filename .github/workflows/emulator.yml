@@ -22,7 +22,9 @@ jobs:
       - name: ARCore für Emulator
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          mkdir -p arc && for v in v1.46.0 v1.47.0 v1.48.0 v1.45.0; do gh release download $v -R google-ar/arcore-android-sdk -p '*for_emulator.apk' -D arc && break; done; ls -la arc
+          mkdir -p arc
+          gh api repos/google-ar/arcore-android-sdk/releases --jq '.[0:12][]|.tag_name+" "+([.assets[].name]|join(","))'
+          for v in 1.48.0 1.47.0 1.46.0 1.45.0; do gh release download $v -R google-ar/arcore-android-sdk -p '*mulator*.apk' -D arc && break; done; ls -la arc
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
