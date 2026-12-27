@@ -2,6 +2,9 @@
 // Eingabe: Helligkeit lum (0 = schwarz, 1 = weiß), Breite w, Höhe h.
 // Ausgabe: { strokes: [Float32Array(x0,y0,x1,y1,…)], width, height }, lange Seite = 1000 Einheiten.
 
+import { marchingSquares } from './trace.js';
+import { simplify, ringArea, hatchRings } from './geometry.js';
+
 export const LINE_DEFAULTS = {
   rows: 64,          // Zeilen bzw. Spiralwindungen
   angle: 0,          // Winkel der Zeilen in Grad
@@ -14,6 +17,10 @@ export const LINE_DEFAULTS = {
   sketch: 0.5,       // Strichmenge der Skizze
   flow: 3,           // Glätte der Skizze
   shade: true,       // dunkle Flächen locker schraffieren
+  inkLines: 0.45,    // Comic: Menge der Linien
+  bold: 0.6,         // Comic: Pinselstärke
+  black: 0.45,       // Comic: Anteil schwarzer Flächen
+  half: true,        // Comic: Halbschatten als Raster aus Strichen
   contrast: 0.5, bright: 0.5, inverted: false,
 };
 
@@ -251,8 +258,8 @@ function thread(d, w, h, W, H, o) {
   return [Float32Array.from(pts)];
 }
 
-// Skizze: Kanten entlang ihrer Laufrichtung geglättet (flussgeführte Gauß-Differenz), dann Mittellinien
-function sketch(lum, w, h, W, H, o) {
+// Kanten entlang ihrer Laufrichtung geglättet (flussgeführte Gauß-Differenz), dann Mittellinien
+function edgeLines(lum, w, h, o, s1 = 1.0) {
   const N = w * h;
   // örtlicher Kontrastausgleich, damit auch Gesichter im Schatten Linien bekommen
   const mean = blur(lum, w, h, w * 0.06), sq = blur(lum.map((v, i) => (v - mean[i]) ** 2), w, h, w * 0.06);
@@ -274,7 +281,7 @@ function sketch(lum, w, h, W, H, o) {
     tx[i] = -Math.sin(th); ty[i] = Math.cos(th);
   }
   const S = sampler(I, w, h);
-  const s1 = 1.0, s2 = 1.6 * s1, r = 5;
+  const s2 = 1.6 * s1, r = Math.ceil(5 * s1);
   const D = new Float32Array(N);
   const k1 = [], k2 = []; let z1 = 0, z2 = 0;
   for (let q = -r; q <= r; q++) { const u = Math.exp(-q * q / 2 / s1 / s1), v = Math.exp(-q * q / 2 / s2 / s2); k1.push(u); k2.push(v); z1 += u; z2 += v; }
@@ -316,7 +323,11 @@ function sketch(lum, w, h, W, H, o) {
   for (let i = 0; i < w; i++) M[i] = M[N - 1 - i] = 0;
   for (let y = 0; y < h; y++) M[y * w] = M[y * w + w - 1] = 0;
   thin(M, w, h);
-  const lines = skeletonLines(M, w, h), out = [];
+  return skeletonLines(M, w, h);
+}
+
+function sketch(lum, w, h, W, H, o) {
+  const lines = edgeLines(lum, w, h, o), out = [];
   const minL = 0.028 * Math.max(w, h) * (1.5 - o.sketch), kx = W / w;
   for (const l of lines) {
     if (l.length / 2 < minL) continue;
@@ -335,6 +346,98 @@ function sketch(lum, w, h, W, H, o) {
       }
       end();
     }
+  }
+  return out;
+}
+
+// Kuwahara-Filter: glättet zu ruhigen Flächen mit scharfen Kanten, der typische Comic-Look
+function flatten(src, w, h, r) {
+  const I = new Float64Array((w + 1) * (h + 1)), Q = new Float64Array((w + 1) * (h + 1)), W1 = w + 1;
+  for (let y = 0; y < h; y++) for (let x = 0, a = 0, b = 0; x < w; x++) {
+    const v = src[y * w + x]; a += v; b += v * v;
+    I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + a; Q[(y + 1) * W1 + x + 1] = Q[y * W1 + x + 1] + b;
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let best = 1e9, m = 0;
+    for (let q = 0; q < 4; q++) {
+      const x0 = Math.max(0, q & 1 ? x : x - r), x1 = Math.min(w, (q & 1 ? x + r : x) + 1);
+      const y0 = Math.max(0, q & 2 ? y : y - r), y1 = Math.min(h, (q & 2 ? y + r : y) + 1), n = (x1 - x0) * (y1 - y0);
+      const f = (T) => T[y1 * W1 + x1] - T[y0 * W1 + x1] - T[y1 * W1 + x0] + T[y0 * W1 + x0];
+      const a = f(I) / n, v = f(Q) / n - a * a;
+      if (v < best) { best = v; m = a; }
+    }
+    out[y * w + x] = m;
+  }
+  return out;
+}
+
+// Pinselstrich: hin auf der einen, zurück auf der anderen Seite, zu den Enden hin spitz
+function brush(p, half) {
+  const n = p.length / 2, L = [0];
+  for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]));
+  const T = L[n - 1], a = [], b = [], hw = Math.min(half, T * 0.05);
+  const step = Math.max(1, Math.round(n / Math.max(4, T / 5)));
+  for (let i = 0; i < n; i += (i + step >= n && i < n - 1) ? n - 1 - i : step) {
+    const u = Math.max(0, i - 3), v = Math.min(n - 1, i + 3);
+    const dx = p[2 * v] - p[2 * u], dy = p[2 * v + 1] - p[2 * u + 1], l = Math.hypot(dx, dy) || 1;
+    const t = L[i] / T, z = hw * Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, t))), 0.6);
+    a.push(p[2 * i] - dy / l * z, p[2 * i + 1] + dx / l * z);
+    b.push([p[2 * i] + dy / l * z, p[2 * i + 1] - dx / l * z]);
+  }
+  for (let i = b.length - 1; i >= 0; i--) a.push(b[i][0], b[i][1]);
+  // breite Striche in der Mitte noch einmal nachfahren, sonst bleibt ein weißer Spalt
+  if (hw > 1.8) for (let i = 0; i < n; i += step) a.push(p[2 * i], p[2 * i + 1]);
+  return Float32Array.from(a);
+}
+
+// Fläche -> Umriss und Zickzack-Füllung in möglichst wenigen Zügen
+function fillMask(field, w, h, k, iso, minArea, spacing, angle, edge, out) {
+  const rings = [];
+  for (const l of marchingSquares(field, w, h, iso, 1)) {
+    if (!l.closed || l.pts.length < 8) continue;
+    if (Math.abs(ringArea(l.pts)) < minArea) continue;
+    const f = new Float32Array(l.pts.length * 2 + 2);
+    l.pts.concat([l.pts[0]]).forEach((q, i) => { f[2 * i] = q[0]; f[2 * i + 1] = q[1]; });
+    const g = smoothLine(f, 2.2), ring = [];
+    for (let i = 0; i < g.length; i += 2) ring.push([(g[i] + 0.5) * k, (g[i + 1] + 0.5) * k]);
+    const s = simplify(ring, 0.5);
+    if (s.length < 4) continue;
+    rings.push(s);
+    if (edge) out.push(Float32Array.from(s.concat([s[0]]).flat()));
+  }
+  if (!rings.length) return;
+  let cur = null;
+  const end = () => { if (cur) out.push(Float32Array.from(cur)); cur = null; };
+  for (const [a, b] of hatchRings(rings, angle, spacing)) {
+    if (edge && cur && Math.hypot(cur[cur.length - 2] - a[0], cur[cur.length - 1] - a[1]) < spacing * 2.4) cur.push(a[0], a[1], b[0], b[1]);
+    else { end(); if (edge || Math.hypot(a[0] - b[0], a[1] - b[1]) > spacing * 2) cur = [a[0], a[1], b[0], b[1]]; }
+  }
+  end();
+}
+
+// Comic in Schwarz-Weiß: beruhigte Flächen, tiefes Schwarz, Halbschatten als Strichraster, Pinsellinien
+function comic(lum, w, h, W, H, o) {
+  const k = W / w, out = [], big = Math.max(w, h);
+  const flat = blur(flatten(flatten(lum, w, h, Math.round(big / 130)), w, h, Math.round(big / 180)), w, h, 1.3);
+  const sorted = Float32Array.from(flat).sort(), at = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * sorted.length)))];
+  // Schwarz nur, wo es auch wirklich dunkel ist
+  const tb = o.black < 0.03 ? -1 : Math.min(at(0.05 + 0.5 * o.black), 0.1 + 0.42 * o.black);
+  if (o.half) {
+    const tm = Math.min(0.62, Math.max(tb, 0) + 0.2), m = flat.map(v => (v < tb ? 1 : v));
+    fillMask(m, w, h, k, tm, big * big * 0.0009, 9.5, -45, false, out);
+  }
+  if (tb > 0) fillMask(flat, w, h, k, tb, big * big * 0.00016, 3.3, 45, true, out);
+  const minL = big * 0.04 * (1.5 - o.inkLines);
+  for (const l of edgeLines(flat, w, h, { sketch: o.inkLines, flow: 5 }, 1.5)) {
+    const n = l.length / 2;
+    if (n < minL) continue;
+    // Linien tief im Schwarz sieht man nicht
+    let hid = 0;
+    for (let i = 0; i < n; i++) if (flat[(l[2 * i + 1] | 0) * w + (l[2 * i] | 0)] < tb) hid++;
+    if (hid > n * 0.75) continue;
+    const p = smoothLine(l, 5).map(v => v * k + k * 0.5);
+    out.push(o.bold < 0.05 ? p : brush(p, 0.8 + 3 * o.bold));
   }
   return out;
 }
@@ -411,6 +514,9 @@ export function lineArt(mode, lum, w, h, opt) {
   if (mode === 'sketch') {
     const d = tone(lum, { ...o, contrast: 0.32 });
     strokes = sketch(d.map(v => 1 - v), w, h, W, H, o);
+  } else if (mode === 'comic') {
+    const d = tone(lum, { ...o, contrast: 0.42 });
+    strokes = comic(d.map(v => 1 - v), w, h, W, H, o);
   } else {
     const d = tone(lum, o);
     if (mode === 'thread') strokes = thread(d, w, h, W, H, o);

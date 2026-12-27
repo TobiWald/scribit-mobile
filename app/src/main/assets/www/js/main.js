@@ -55,6 +55,7 @@ function loadState() {
   return d;
 }
 const S = loadState();
+const D = defaults(); // Werkseinstellungen für „Auf Standard“
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => saveSettings(S), 250); }
 
@@ -72,13 +73,19 @@ dev.setConnection(S.conn.host, S.conn.port);
 
 // ---------------- Hilfen ----------------
 let toastT = null;
-function toast(msg, bad = false) {
+function toast(msg, bad = false, action = null) {
   const t = $('toast');
   t.textContent = msg;
   t.className = 'toast' + (bad ? ' bad' : '');
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = action.label;
+    b.onclick = () => { t.hidden = true; action.run(); };
+    t.appendChild(b);
+  }
   t.hidden = false;
   clearTimeout(toastT);
-  toastT = setTimeout(() => { t.hidden = true; }, bad ? 5000 : 2800);
+  toastT = setTimeout(() => { t.hidden = true; }, action ? 7000 : bad ? 5000 : 2800);
 }
 
 function modal(title, body, buttons) {
@@ -123,22 +130,39 @@ function log(msg) {
   el.textContent = `${t}  ${msg}\n` + el.textContent.slice(0, 20000);
 }
 
-function fillRange(i) { i.style.setProperty('--v', (i.value - i.min) / (i.max - i.min) * 100 + '%'); }
+function fillRange(i) { i.style.setProperty('--p', (i.value - i.min) / (i.max - i.min)); }
+
+// Regler und Schalter kennen ihren Standardwert. Sie melden sich bei ihrem Behälter an,
+// damit resetRow() die ganze Gruppe zurücksetzen kann.
+const isDefault = (o) => { const v = o.get(); return typeof v === 'number' ? Math.abs(v - o.def) < 1e-6 : v === o.def; };
+function register(container, o) {
+  (container.items || (container.items = [])).push(o);
+}
+function clearControls(...els) { els.forEach(e => { e.innerHTML = ''; e.items = []; }); }
+function changed(container) { container.dispatchEvent(new CustomEvent('controlchange', { bubbles: true })); }
 
 function slider(container, o) {
-  const wrap = document.createElement('label');
+  const wrap = document.createElement('div');
   wrap.className = 'slider';
   const sp = document.createElement('span'); sp.textContent = o.label;
+  const back = document.createElement('button');
+  back.type = 'button'; back.className = 'back';
+  back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v5h5M5.500 10a7.500 7.500 0 1 1-1 5"/></svg>';
+  back.setAttribute('aria-label', o.label + ' auf Standard');
   const out = document.createElement('output');
   const inp = document.createElement('input');
   inp.type = 'range'; inp.min = o.min; inp.max = o.max; inp.step = o.step || 1;
+  inp.setAttribute('aria-label', o.label);
   inp.value = o.get();
-  const show = () => { out.textContent = o.fmt ? o.fmt(+inp.value) : inp.value; fillRange(inp); };
+  const show = () => { out.textContent = o.fmt ? o.fmt(+inp.value) : inp.value; fillRange(inp); back.hidden = o.def === undefined || isDefault(o); };
   show();
   let t = null;
-  inp.oninput = () => { show(); o.set(+inp.value); clearTimeout(t); t = setTimeout(() => o.done && o.done(+inp.value), o.delay ?? 200); };
-  wrap.append(sp, out, inp);
+  const fire = (delay) => { show(); changed(container); clearTimeout(t); t = setTimeout(() => o.done && o.done(+inp.value), delay); };
+  inp.oninput = () => { o.set(+inp.value); fire(o.delay ?? 200); };
+  back.onclick = () => { o.set(o.def); inp.value = o.def; fire(0); };
+  wrap.append(sp, back, out, inp);
   container.appendChild(wrap);
+  register(container, o);
   return inp;
 }
 function toggle(container, o) {
@@ -146,11 +170,26 @@ function toggle(container, o) {
   l.className = 'check-line';
   const i = document.createElement('input');
   i.type = 'checkbox'; i.checked = !!o.get();
-  i.onchange = () => { o.set(i.checked); o.done && o.done(i.checked); };
+  i.onchange = () => { o.set(i.checked); changed(container); o.done && o.done(i.checked); };
   const s = document.createElement('span'); s.textContent = o.label;
   l.append(i, s);
   container.appendChild(l);
+  register(container, o);
   return i;
+}
+
+// „Auf Standard zurücksetzen“ für eine Gruppe, mit Rückgängig im Hinweis
+function resetRow(button, containers, after, extra = []) {
+  const items = () => containers.flatMap(c => c.items || []).concat(extra).filter(o => o.def !== undefined);
+  const refresh = () => { button.disabled = items().every(isDefault); };
+  containers.forEach(c => { c.oncontrol && c.removeEventListener('controlchange', c.oncontrol); c.oncontrol = refresh; c.addEventListener('controlchange', refresh); });
+  button.onclick = () => {
+    const old = items().filter(o => !isDefault(o)).map(o => [o, o.get()]);
+    old.forEach(([o]) => o.set(o.def));
+    after();
+    toast('Auf Standard zurückgesetzt', false, { label: 'Rückgängig', run: () => { old.forEach(([o, v]) => o.set(v)); after(); } });
+  };
+  refresh();
 }
 
 function saveFile(name, mime, text) {
@@ -266,24 +305,26 @@ function renderColors() {
 
 function renderPlanControls() {
   const tg = $('planToggles'), sl = $('planSliders');
-  tg.innerHTML = ''; sl.innerHTML = '';
+  clearControls(tg, sl);
   if (!design) return;
   const hasKind = (k) => design.strokes.some(s => s.kind === k);
-  if (hasKind('line')) toggle(tg, { label: 'Linien zeichnen', get: () => S.plan.drawLines, set: v => { S.plan.drawLines = v; save(); }, done: replan });
-  if (hasKind('outline')) toggle(tg, { label: 'Umrisse von Flächen zeichnen', get: () => S.plan.drawOutlines, set: v => { S.plan.drawOutlines = v; save(); }, done: replan });
+  if (hasKind('line')) toggle(tg, { label: 'Linien zeichnen', def: D.plan.drawLines, get: () => S.plan.drawLines, set: v => { S.plan.drawLines = v; save(); }, done: replan });
+  if (hasKind('outline')) toggle(tg, { label: 'Umrisse von Flächen zeichnen', def: D.plan.drawOutlines, get: () => S.plan.drawOutlines, set: v => { S.plan.drawOutlines = v; save(); }, done: replan });
   if (design.fills.length) {
-    toggle(tg, { label: 'Flächen ausfüllen (Schraffur)', get: () => S.plan.drawFills, set: v => { S.plan.drawFills = v; save(); }, done: replan });
-    slider(sl, { label: 'Schraffur-Abstand', min: 1, max: 12, step: 0.5, get: () => S.plan.hatchSpacing, set: v => { S.plan.hatchSpacing = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
-    slider(sl, { label: 'Schraffur-Winkel', min: 0, max: 180, step: 5, get: () => S.plan.hatchAngle, set: v => { S.plan.hatchAngle = v; save(); }, done: replan, fmt: v => v + '°' });
+    toggle(tg, { label: 'Flächen ausfüllen (Schraffur)', def: D.plan.drawFills, get: () => S.plan.drawFills, set: v => { S.plan.drawFills = v; save(); }, done: replan });
+    slider(sl, { label: 'Schraffur-Abstand', min: 1, max: 12, step: 0.5, def: D.plan.hatchSpacing, get: () => S.plan.hatchSpacing, set: v => { S.plan.hatchSpacing = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
+    slider(sl, { label: 'Schraffur-Winkel', min: 0, max: 180, step: 5, def: D.plan.hatchAngle, get: () => S.plan.hatchAngle, set: v => { S.plan.hatchAngle = v; save(); }, done: replan, fmt: v => v + '°' });
   }
-  slider(sl, { label: 'Kurze Striche weglassen unter', min: 0, max: 10, step: 0.5, get: () => S.plan.minLen, set: v => { S.plan.minLen = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
-  slider(sl, { label: 'Vereinfachen', min: 0, max: 2, step: 0.05, get: () => S.plan.simplifyTol, set: v => { S.plan.simplifyTol = v; save(); }, done: replan, fmt: v => nf(v, 2) + ' mm' });
-  slider(sl, { label: 'Strichstärke in der Vorschau', min: 0.5, max: 5, step: 0.1, get: () => S.view.penWidth, set: v => { S.view.penWidth = v; save(); }, done: () => { updateScenes(); }, fmt: v => nf(v, 1) + ' mm', delay: 30 });
+  slider(sl, { label: 'Kurze Striche weglassen unter', min: 0, max: 10, step: 0.5, def: D.plan.minLen, get: () => S.plan.minLen, set: v => { S.plan.minLen = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
+  slider(sl, { label: 'Vereinfachen', min: 0, max: 2, step: 0.05, def: D.plan.simplifyTol, get: () => S.plan.simplifyTol, set: v => { S.plan.simplifyTol = v; save(); }, done: replan, fmt: v => nf(v, 2) + ' mm' });
+  slider(sl, { label: 'Strichstärke in der Vorschau', min: 0.5, max: 5, step: 0.1, def: D.view.penWidth, get: () => S.view.penWidth, set: v => { S.view.penWidth = v; save(); }, done: () => { updateScenes(); }, fmt: v => nf(v, 1) + ' mm', delay: 30 });
+  resetRow($('planReset'), [tg, sl], () => { renderPlanControls(); replan(); });
 }
 
 // Bild-Umwandlung
 const STYLES = [
   ['sketch', 'Skizze', 'Wie mit wenigen Strichen gezeichnet. Der schnellste Weg zum Porträt.'],
+  ['comic', 'Cartoon', 'Schwarz-weiß wie ein Comic: kräftige Pinsellinien, tiefschwarze Flächen und gestrichelte Schatten.'],
   ['spiral', 'Schallplatte', 'Eine einzige Rille von innen nach außen. Wo es dunkel ist, schlägt sie stärker aus.'],
   ['rows', 'Zeilen', 'Durchgehende Zeilen mit Ausschlag, wie auf einem Oszilloskop. Der Stift bleibt unten.'],
   ['thread', 'Wollfaden', 'Das ganze Bild aus einem einzigen Faden, dicht im Dunkeln, locker im Hellen.'],
@@ -291,7 +332,7 @@ const STYLES = [
   ['outline', 'Kontur', 'Zieht die Grenze zwischen Hell und Dunkel nach. Gut für Logos und Comics.'],
   ['color', 'Farbflächen', 'Teilt das Bild in Flächen und schraffiert jede mit ihrem Stift.'],
 ];
-const isLine = (m) => ['sketch', 'spiral', 'rows', 'thread'].includes(m);
+const isLine = (m) => ['sketch', 'comic', 'spiral', 'rows', 'thread'].includes(m);
 
 // Rechnen im Hintergrund, damit die Oberfläche flüssig bleibt. Ohne Worker geht es direkt.
 let worker = null, workerDead = false, jobSeq = 0;
@@ -328,12 +369,12 @@ function grayOf(img, max) {
   for (let i = 0; i < lum.length; i++) lum[i] = (0.299 * p[i * 4] + 0.587 * p[i * 4 + 1] + 0.114 * p[i * 4 + 2]) / 255;
   return { lum, w, h };
 }
-const RES = { sketch: 640, spiral: 420, rows: 420, thread: 340 };
+const RES = { sketch: 640, comic: 640, spiral: 420, rows: 420, thread: 340 };
 async function makeImageDesign(img, mode, small) {
   if (!isLine(mode)) return traceImage(img, { ...S.trace, mode, ...(small ? { detail: 130, minArea: 6, levels: 1 } : {}) }, S.pens);
   const o = { ...S.line };
-  if (small) Object.assign(o, { rows: mode === 'spiral' ? 19 : 25, points: 750, shade: false, sketch: 0.35 });
-  const r = await runLineArt(mode, grayOf(img, small ? (mode === 'sketch' ? 300 : 150) : RES[mode]), o);
+  if (small) Object.assign(o, { rows: mode === 'spiral' ? 19 : 25, points: 750, shade: false, half: false, sketch: 0.35 });
+  const r = await runLineArt(mode, grayOf(img, small ? (mode === 'sketch' || mode === 'comic' ? 300 : 150) : RES[mode]), o);
   const strokes = r.strokes.map(a => { const pts = new Array(a.length / 2); for (let i = 0; i < pts.length; i++) pts[i] = [a[2 * i], a[2 * i + 1]]; return { pts, color: [27, 27, 31], closed: false, kind: 'line' }; });
   const d = { name: 'Bild', source: 'image', strokes, fills: [], warnings: [], bbox: { x0: 0, y0: 0, x1: r.width, y1: r.height } };
   if (mode === 'spiral' && o.round) { const s = Math.min(r.width, r.height); d.bbox = { x0: (r.width - s) / 2, y0: (r.height - s) / 2, x1: (r.width + s) / 2, y1: (r.height + s) / 2 }; }
@@ -370,10 +411,11 @@ function renderTrace() {
   $('rowDir').hidden = M !== 'rows';
   document.querySelectorAll('#rowDir button').forEach(b => { b.classList.toggle('on', +b.dataset.v === L.angle); b.onclick = () => { L.angle = +b.dataset.v; save(); renderTrace(); retrace(); }; });
   const sl = $('traceSliders'), tg = $('traceToggles');
-  sl.innerHTML = ''; tg.innerHTML = '';
+  clearControls(tg, sl);
   const pct = (v) => Math.round(v * 100) + ' %';
-  const on = (O, k) => ({ get: () => O[k], set: v => { O[k] = v; save(); } });
+  const on = (O, k) => ({ def: (O === L ? D.line : D.trace)[k], get: () => O[k], set: v => { O[k] = v; save(); } });
   const add = (O, k, o) => slider(sl, { ...o, ...on(O, k), done: retrace });
+  setTimeout(() => resetRow($('traceReset'), [tg, sl], () => { renderTrace(); retrace(); }));
   const tog = (O, k, label, after) => toggle(tg, { label, ...on(O, k), done: () => { after && after(); retrace(); } });
   if (isLine(M)) {
     if (M === 'spiral') add(L, 'rows', { label: 'Rillen', min: 25, max: 110 });
@@ -389,14 +431,19 @@ function renderTrace() {
     if (M === 'sketch') {
       add(L, 'sketch', { label: 'Striche', min: 0.05, max: 1, step: 0.05, fmt: v => v < 0.35 ? 'wenige' : v < 0.7 ? 'mittel' : 'viele' });
       add(L, 'flow', { label: 'Schwung', min: 1, max: 6, step: 0.5, fmt: v => nf(v, 1) });
+    } else if (M === 'comic') {
+      add(L, 'inkLines', { label: 'Linien', min: 0.05, max: 1, step: 0.05, fmt: v => v < 0.35 ? 'wenige' : v < 0.7 ? 'mittel' : 'viele' });
+      add(L, 'bold', { label: 'Pinselstärke', min: 0, max: 1, step: 0.05, fmt: v => v < 0.05 ? 'einfacher Strich' : pct(v) });
+      add(L, 'black', { label: 'Schwarze Flächen', min: 0, max: 1, step: 0.05, fmt: v => v < 0.03 ? 'keine' : pct(v) });
     } else {
       add(L, 'contrast', { label: 'Kontrast', min: 0, max: 1, step: 0.05, fmt: pct });
     }
     add(L, 'bright', { label: 'Helligkeit', min: 0, max: 1, step: 0.05, fmt: pct });
     if (M === 'sketch') tog(L, 'shade', 'Dunkle Flächen schraffieren');
+    if (M === 'comic') tog(L, 'half', 'Schatten stricheln');
     if (M === 'spiral') tog(L, 'round', 'Rund wie eine Schallplatte');
     if (M === 'spiral' || M === 'rows') tog(L, 'skipWhite', 'Helle Stellen freilassen');
-    if (M !== 'sketch') tog(L, 'inverted', 'Hell und dunkel tauschen');
+    if (M !== 'sketch' && M !== 'comic') tog(L, 'inverted', 'Hell und dunkel tauschen');
     return;
   }
   add(T, 'detail', { label: 'Detail', min: 150, max: 1200, step: 50, fmt: v => v + ' px' });
@@ -479,15 +526,16 @@ async function renderFonts() {
 }
 function renderTextOptions() {
   const t = S.text, tg = $('textToggles'), sl = $('textSliders');
-  tg.innerHTML = ''; sl.innerHTML = '';
+  clearControls(tg, sl);
   const redo = () => { makeText(); renderFonts(); };
-  const tog = (k, label) => toggle(tg, { label, get: () => t[k], set: v => { t[k] = v; save(); }, done: () => { renderTextOptions(); redo(); } });
+  const tog = (k, label) => toggle(tg, { label, def: D.text[k], get: () => t[k], set: v => { t[k] = v; save(); }, done: () => { renderTextOptions(); redo(); } });
   if (t.group !== 'outline') {
     tog('connect', 'Buchstaben verbinden');
     if (t.connect) { tog('connectSpaces', 'Auch über Leerzeichen'); tog('noLift', 'Gar nicht absetzen, auch nicht bei i-Punkten'); }
   }
-  slider(sl, { label: 'Buchstabenabstand', min: -60, max: 300, step: 10, get: () => t.tracking, set: v => { t.tracking = v; save(); }, done: () => makeText(), fmt: v => (v > 0 ? '+' : '') + v / 10 + ' %' });
-  slider(sl, { label: 'Zeilenabstand', min: 0.9, max: 2.5, step: 0.05, get: () => t.lineHeight, set: v => { t.lineHeight = v; save(); }, done: () => makeText(), fmt: v => nf(v, 2) });
+  slider(sl, { label: 'Buchstabenabstand', min: -60, max: 300, step: 10, def: D.text.tracking, get: () => t.tracking, set: v => { t.tracking = v; save(); }, done: () => makeText(), fmt: v => (v > 0 ? '+' : '') + v / 10 + ' %' });
+  slider(sl, { label: 'Zeilenabstand', min: 0.9, max: 2.5, step: 0.05, def: D.text.lineHeight, get: () => t.lineHeight, set: v => { t.lineHeight = v; save(); }, done: () => makeText(), fmt: v => nf(v, 2) });
+  resetRow($('textReset'), [tg, sl], () => { renderTextOptions(); redo(); });
   document.querySelectorAll('#textAlign button').forEach(b => { b.classList.toggle('on', b.dataset.v === t.align); b.onclick = () => { t.align = b.dataset.v; save(); renderTextOptions(); makeText(); }; });
 }
 document.querySelectorAll('#fontGroup button').forEach(b => b.onclick = () => {
@@ -1050,7 +1098,7 @@ $('btnPosApply').onclick = () => {
 };
 $('connHost').onchange = () => { S.conn.host = $('connHost').value.trim() || '192.168.240.1'; dev.setConnection(S.conn.host, S.conn.port); save(); pollNow(); };
 $('connPort').onchange = () => { S.conn.port = parseInt($('connPort').value, 10) || 8888; dev.setConnection(S.conn.host, S.conn.port); save(); pollNow(); };
-$('budget').onchange = () => { S.conn.budget = parseInt($('budget').value, 10) || 1300; save(); replan(); };
+$('budget').onchange = () => { S.conn.budget = parseInt($('budget').value, 10) || 1300; save(); changed($('advSliders')); replan(); };
 $('btnWifi').onclick = () => { if (dev.native('openWifiSettings') === null) toast('Öffne die WLAN-Einstellungen am Handy'); };
 $('btnReconnect').onclick = () => { dev.native('rebindWifi'); pollNow(); };
 
@@ -1184,35 +1232,35 @@ $('btnTqApply').onclick = () => {
   if (!(w > 0) && !(h > 0)) { toast('Gemessene Werte eintragen', true); return; }
   if (w > 0) S.geom.kx = round3(S.geom.kx * size / w);
   if (h > 0) S.geom.ky = round3(S.geom.ky * size / h);
-  save(); renderKInfo(); replan();
+  save(); renderKInfo(); changed($('geoToggles')); replan();
   toast('Korrektur gespeichert');
 };
 const round3 = (v) => Math.round(v * 1000) / 1000;
 
 function renderStaticDeviceControls() {
   const gt = $('geoToggles');
-  gt.innerHTML = '';
-  toggle(gt, { label: 'Unbrickit Höhenkorrektur (gemessen am echten Gerät)', get: () => S.geom.yCorrection, set: v => { S.geom.yCorrection = v; save(); }, done: replan });
-  toggle(gt, { label: 'Winkelkorrektur der Fadenbreite', get: () => S.geom.angleCorrection, set: v => { S.geom.angleCorrection = v; save(); }, done: replan });
-  const b = document.createElement('button');
-  b.type = 'button'; b.className = 'btn'; b.textContent = 'Korrektur auf 1,0 zurücksetzen';
-  b.onclick = () => { S.geom.kx = 1; S.geom.ky = 1; save(); renderKInfo(); replan(); };
-  gt.appendChild(b);
+  clearControls(gt);
+  toggle(gt, { label: 'Unbrickit Höhenkorrektur (gemessen am echten Gerät)', def: D.geom.yCorrection, get: () => S.geom.yCorrection, set: v => { S.geom.yCorrection = v; save(); }, done: replan });
+  toggle(gt, { label: 'Winkelkorrektur der Fadenbreite', def: D.geom.angleCorrection, get: () => S.geom.angleCorrection, set: v => { S.geom.angleCorrection = v; save(); }, done: replan });
+  const redoGeo = () => { renderStaticDeviceControls(); renderKInfo(); replan(); };
+  resetRow($('geoReset'), [gt], redoGeo, ['kx', 'ky'].map(k => ({ def: 1, get: () => S.geom[k], set: v => { S.geom[k] = v; save(); } })));
 
   const a = $('advSliders');
-  a.innerHTML = '';
+  clearControls(a);
   const G = S.gcode;
   const mm = v => nf(v) + ' mm/min';
-  slider(a, { label: 'Tempo beim Zeichnen', min: 300, max: 2400, step: 50, get: () => G.feedDraw, set: v => { G.feedDraw = v; save(); }, done: replan, fmt: mm });
-  slider(a, { label: 'Tempo bei Leerfahrten', min: 300, max: 2400, step: 50, get: () => G.feedTravel, set: v => { G.feedTravel = v; save(); }, done: replan, fmt: mm });
-  slider(a, { label: 'Tempo des Stiftzylinders', min: 300, max: 2400, step: 50, get: () => G.feedPen, set: v => { G.feedPen = v; save(); }, done: replan, fmt: v => nf(v) + ' °/min' });
-  slider(a, { label: 'Warten nach Stift runter', min: 0, max: 1000, step: 50, get: () => G.dwellDown, set: v => { G.dwellDown = v; save(); }, done: replan, fmt: v => v + ' ms' });
-  slider(a, { label: 'Max. Teilstrecke', min: 2, max: 30, step: 1, get: () => S.plan.maxSeg, set: v => { S.plan.maxSeg = v; save(); }, done: replan, fmt: v => v + ' mm' });
-  slider(a, { label: 'Sicherer Bereich: Rand seitlich', min: 0, max: 500, step: 10, get: () => S.limits.side, set: v => { S.limits.side = v; save(); }, done: replan, fmt: v => v + ' mm' });
-  slider(a, { label: 'Sicherer Bereich: Abstand oben', min: 50, max: 800, step: 10, get: () => S.limits.top, set: v => { S.limits.top = v; save(); }, done: replan, fmt: v => v + ' mm' });
-  slider(a, { label: 'Sicherer Bereich: tiefster Punkt', min: 400, max: 4000, step: 50, get: () => S.limits.bottom, set: v => { S.limits.bottom = v; save(); }, done: replan, fmt: v => v + ' mm' });
-  slider(a, { label: 'Gondel: Abstand Faden-Austritte', min: 40, max: 200, step: 1, get: () => S.geom.gondolaWidth, set: v => { S.geom.gondolaWidth = v; save(); }, done: replan, fmt: v => v + ' mm' });
-  slider(a, { label: 'Gondel: Höhenversatz', min: 0, max: 150, step: 0.5, get: () => S.geom.attachOffset, set: v => { S.geom.attachOffset = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
+  slider(a, { label: 'Tempo beim Zeichnen', min: 300, max: 2400, step: 50, def: D.gcode.feedDraw, get: () => G.feedDraw, set: v => { G.feedDraw = v; save(); }, done: replan, fmt: mm });
+  slider(a, { label: 'Tempo bei Leerfahrten', min: 300, max: 2400, step: 50, def: D.gcode.feedTravel, get: () => G.feedTravel, set: v => { G.feedTravel = v; save(); }, done: replan, fmt: mm });
+  slider(a, { label: 'Tempo des Stiftzylinders', min: 300, max: 2400, step: 50, def: D.gcode.feedPen, get: () => G.feedPen, set: v => { G.feedPen = v; save(); }, done: replan, fmt: v => nf(v) + ' °/min' });
+  slider(a, { label: 'Warten nach Stift runter', min: 0, max: 1000, step: 50, def: D.gcode.dwellDown, get: () => G.dwellDown, set: v => { G.dwellDown = v; save(); }, done: replan, fmt: v => v + ' ms' });
+  slider(a, { label: 'Max. Teilstrecke', min: 2, max: 30, step: 1, def: D.plan.maxSeg, get: () => S.plan.maxSeg, set: v => { S.plan.maxSeg = v; save(); }, done: replan, fmt: v => v + ' mm' });
+  slider(a, { label: 'Sicherer Bereich: Rand seitlich', min: 0, max: 500, step: 10, def: D.limits.side, get: () => S.limits.side, set: v => { S.limits.side = v; save(); }, done: replan, fmt: v => v + ' mm' });
+  slider(a, { label: 'Sicherer Bereich: Abstand oben', min: 50, max: 800, step: 10, def: D.limits.top, get: () => S.limits.top, set: v => { S.limits.top = v; save(); }, done: replan, fmt: v => v + ' mm' });
+  slider(a, { label: 'Sicherer Bereich: tiefster Punkt', min: 400, max: 4000, step: 50, def: D.limits.bottom, get: () => S.limits.bottom, set: v => { S.limits.bottom = v; save(); }, done: replan, fmt: v => v + ' mm' });
+  slider(a, { label: 'Gondel: Abstand Faden-Austritte', min: 40, max: 200, step: 1, def: D.geom.gondolaWidth, get: () => S.geom.gondolaWidth, set: v => { S.geom.gondolaWidth = v; save(); }, done: replan, fmt: v => v + ' mm' });
+  slider(a, { label: 'Gondel: Höhenversatz', min: 0, max: 150, step: 0.5, def: D.geom.attachOffset, get: () => S.geom.attachOffset, set: v => { S.geom.attachOffset = v; save(); }, done: replan, fmt: v => nf(v, 1) + ' mm' });
+  resetRow($('advReset'), [a], () => { renderStaticDeviceControls(); $('budget').value = String(S.conn.budget); replan(); },
+    [{ def: D.conn.budget, get: () => S.conn.budget, set: v => { S.conn.budget = v; save(); } }]);
 }
 
 $('btnSendG').onclick = async () => {

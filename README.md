@@ -28,7 +28,7 @@ Während gezeichnet wird, bleibt der Bildschirm an. Die App am besten offen lass
 - **Läuft auf Android** und spricht den Roboter direkt über das ScribIt-WLAN an, auch wenn das Handy gleichzeitig mobile Daten hat.
 - **Keine Größengrenze mehr.** Die Firmware zählt die Upload-Länge in 16 Bit (max. 64 KB) und liest den Inhalt, ohne auf weitere Netzwerkpakete zu warten. Die App schickt deshalb kleine Pakete, prüft jedes nach und setzt bei einem abgeschnittenen Paket exakt an der richtigen Stelle wieder auf.
 - **Echtes Stopp:** Stift hoch und zurück zur Startposition (die Firmware selbst hat kein Stopp).
-- **Sieben Bildstile:** Skizze (schnell, gut für Porträts), Schallplatte (eine Spirale mit Ausschlag), Zeilen (waagerecht, senkrecht, diagonal), Wollfaden (ein einziger Faden), Kupferstich, Kontur, Farbflächen.
+- **Acht Bildstile:** Skizze (schnell, gut für Porträts), Cartoon (schwarz-weiß mit Pinsellinien), Schallplatte (eine Spirale mit Ausschlag), Zeilen (waagerecht, senkrecht, diagonal), Wollfaden (ein einziger Faden), Kupferstich, Kontur, Farbflächen.
 - **Text mit 23 Schriften:** 10 Schreibschriften, die in einem Zug durchlaufen (auf Wunsch auch über Leerzeichen und ganz ohne Absetzen), 5 Einstrich-Schriften, 8 normale Schriften als Umriss.
 - **SVG vollständiger:** Transformationen, Gruppen, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `<use>`, CSS-Farben. Gefüllte Flächen werden auf Wunsch schraffiert.
 - **4 Farben richtig sortiert:** Der Stiftzylinder dreht nur vorwärts und in der kürzesten Reihenfolge. Mehr als 4 Farben gehen mit Tausch-Pausen.
@@ -36,6 +36,7 @@ Während gezeichnet wird, bleibt der Bildschirm an. Die App am besten offen lass
 - **Live-AR** mit ARCore in echter Größe, mit Malzeit, Startpunkt, Player und Endbild. Braucht ein Handy mit „Google Play-Dienste für AR“.
 - **Position wird mitgerechnet:** Beim Bewegen mit den Pfeiltasten aktualisiert die App die Fadenlängen selbst.
 - **Testquadrat-Kalibrierung:** Quadrat zeichnen, nachmessen, die App korrigiert Breite und Höhe.
+- **Auf Standard zurücksetzen** je Regler oder für die ganze Gruppe, mit Rückgängig.
 - **Rahmen abfahren** (ohne Stift), **G-Code speichern**, **G-Code direkt senden**.
 - Bilder aus der Galerie per **Teilen** an die App schicken, SVG-Dateien mit der App öffnen.
 

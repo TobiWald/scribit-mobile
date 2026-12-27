@@ -56,7 +56,7 @@ function nearest(P, Q) {
 
 // Alle Striche eines Buchstabens zu einem Zug: Querstriche werden als Abstecher eingefügt,
 // der auf der schon gezogenen Linie zurückläuft und deshalb unsichtbar bleibt.
-function weave(strokes, reach) {
+function weave(strokes, reach, stems = false) {
   if (!strokes.length) return { main: null, loose: [] };
   const rest = strokes.map(s => dense(s));
   rest.sort((a, b) => length(b) - length(a));
@@ -64,8 +64,12 @@ function weave(strokes, reach) {
   if (dist(main[0], main[main.length - 1]) > 1 && main[0][0] > main[main.length - 1][0]) main = rev(main);
   for (;;) {
     let best = null, bk = -1;
-    rest.forEach((s, k) => { const n = nearest(main, s); if (!best || n.d < best.d) { best = n; bk = k; } });
-    if (!best || best.d > reach) break;
+    rest.forEach((s, k) => {
+      const n = nearest(main, s);
+      // lange Teile (Stamm von T, P, R) gehören immer zum Zug, nur Punkte dürfen lose bleiben
+      if (n.d > (stems && length(s) > 220 ? 200 : reach)) return;
+      if (!best || n.d < best.d) { best = n; bk = k; } });
+    if (!best) break;
     let s = rest.splice(bk, 1)[0];
     const { i, j } = best, last = s.length - 1;
     const loop = dist(s[0], s[last]) < 2;
@@ -104,39 +108,67 @@ function direction(p, i, step) {
 
 // Zurückfahren auf der eigenen Linie sieht man nicht, eine zusätzliche Verbindung schon.
 const RE = 0.12;
+const LOW = 110; // bis hier gilt ein Punkt als „auf der Grundlinie“
 
-// Nächsten Buchstaben anhängen. Verlässt den letzten Buchstaben an der günstigsten Stelle.
-function link(path, tailFrom, next, space) {
-  let bi = path.length - 1, bj = 0;
+// Nächsten Buchstaben anhängen, wie bei einem Ein-Linien-Tattoo:
+// 1. Berühren sich die Buchstaben, geht es dort unsichtbar weiter.
+// 2. Sonst fährt der Stift auf dem Buchstaben zurück bis zur Grundlinie, läuft unten hinüber
+//    und steigt am Fuß des nächsten Buchstabens ein. Nie von oben herunterfallen.
+// base = Höhe der Grundlinie dieser Zeile
+function link(path, tailFrom, next, space, base) {
+  let bi = -1, bj = 0;
+  const end = path.length - 1;
   if (!space) {
     let bc = Infinity;
-    const cumA = [0]; for (let i = path.length - 1; i > tailFrom; i--) cumA.push(cumA[cumA.length - 1] + dist(path[i], path[i - 1]));
     const cumB = [0]; for (let j = 1; j < next.length; j++) cumB.push(cumB[j - 1] + dist(next[j], next[j - 1]));
-    for (let k = 0; k < cumA.length; k += 1) {
-      const a = path[path.length - 1 - k];
-      if (cumA[k] * RE > bc) break;
+    let ca = 0;
+    for (let i = end; i >= tailFrom; i--) {
+      if (i < end) ca += dist(path[i], path[i + 1]);
+      if (ca * RE > bc) break;
+      const a = path[i];
       for (let j = 0; j < next.length; j++) {
-        const c0 = cumA[k] * RE + cumB[j] * RE;
+        const c0 = (ca + cumB[j]) * RE;
         if (c0 > bc) break;
-        const b = next[j];
-        const q = dist(a, b);
-        const c = c0 + (q < 24 ? q * 0.5 : q * 2) + (b[0] < a[0] ? (a[0] - b[0]) * 0.5 : 0);
-        if (c < bc) { bc = c; bi = path.length - 1 - k; bj = j; }
+        const b = next[j], q = dist(a, b);
+        // kleine Lücke zwischen auslaufendem und beginnendem Strich ist auch natürlich
+        const near = i > end - 3 && j < 3 && b[0] > a[0] && q < 95 && Math.abs(b[1] - a[1]) < 70;
+        if (q > 24 && !near) continue;
+        const c = c0 + q * 0.5;
+        if (c < bc) { bc = c; bi = i; bj = j; }
       }
     }
   }
-  for (let i = path.length - 2; i >= bi; i--) path.push(path[i]);
-  const a = path[path.length - 1], b = next[bj], d = dist(a, b);
-  if (d > 12) {
-    if (space) {
-      const dip = Math.min(150, 40 + d * 0.12);
-      const base = Math.min(a[1], b[1], 40);
-      path.push(...bezier(a, [a[0] + d * 0.35, Math.min(a[1], base) - dip], [b[0] - d * 0.35, Math.min(b[1], base) - dip], b, 26));
-    } else {
-      const ta = direction(next, bj, 3);
-      const e = direction(path, path.length - 1, -3), fwd = -e[0] > 0.2;
-      path.push(...bezier(a, fwd ? [a[0] - e[0] * d * 0.33, a[1] - e[1] * d * 0.33] : [a[0] + d * 0.33, a[1] + (b[1] - a[1]) * 0.05], [b[0] - ta[0] * d * 0.3, b[1] - ta[1] * d * 0.3], b, 12));
+  if (bi >= 0) {
+    for (let i = end - 1; i >= bi; i--) path.push(path[i]);
+    const a = path[path.length - 1], b = next[bj], d = dist(a, b);
+    if (d > 24) {
+      const e = direction(path, path.length - 1, -3), f = direction(next, bj, 3);
+      path.push(...bezier(a, [a[0] - e[0] * d * 0.33, a[1] - e[1] * d * 0.33], [b[0] - f[0] * d * 0.3, b[1] - f[1] * d * 0.3], b, 10));
     }
+  } else {
+    // Ausstieg: läuft der Buchstabe rechts unten aus, von dort; sonst am rechten Fußpunkt
+    let maxX = -Infinity, foot = -1, low = end;
+    for (let i = tailFrom; i <= end; i++) {
+      const p = path[i], y = p[1] - base;
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < path[low][1]) low = i;
+      if (y > -40 && y < LOW && (foot < 0 || p[0] >= path[foot][0])) foot = i;
+    }
+    const ye = path[end][1] - base;
+    bi = ye > -60 && ye < 230 && path[end][0] > maxX - 40 ? end : foot >= 0 ? foot : low;
+    for (let i = end - 1; i >= bi; i--) path.push(path[i]);
+    // Einstieg: linker Fußpunkt des nächsten Buchstabens
+    bj = -1; let lowJ = 0;
+    next.forEach((p, j) => {
+      const y = p[1] - base;
+      if (p[1] < next[lowJ][1]) lowJ = j;
+      if (y > -40 && y < LOW && (bj < 0 || p[0] < next[bj][0] - 0.5)) bj = j;
+    });
+    if (bj < 0) bj = lowJ;
+    const a = path[path.length - 1], b = next[bj], d = Math.max(dist(a, b), 1);
+    const e = direction(path, path.length - 1, -3), out = bi === end && -e[0] > 0.3 ? [-e[0], -e[1]] : [1, 0];
+    const dip = space ? Math.min(45, d * 0.12) : 0, h = d * 0.42;
+    path.push(...bezier(a, [a[0] + out[0] * h, a[1] + out[1] * h * 0.6 - dip], [b[0] - h, Math.min(b[1], base + 20) - dip], b, 24));
   }
   const from = path.length;
   for (let j = bj; j > 0; j--) path.push(next[j]);
@@ -201,10 +233,10 @@ export function layoutText(font, opt) {
       const st = it.g[1].map(s => { const p = []; for (let i = 0; i < s.length; i += 2) p.push([s[i] + it.x + ox, s[i + 1] + oy]); return p; });
       if (!joined) { st.forEach(put); continue; }
       if (!isLetter(it.ch) && !strict) { const w = weave(st, 10); pending.push(w.main, ...w.loose); continue; }
-      const { main, loose } = weave(st, strict ? Infinity : 22);
+      const { main, loose } = weave(st, strict ? Infinity : 45, true);
       pending.push(...loose);
       if (!main) continue;
-      if (!path) { path = main.slice(); from = 0; } else from = link(path, from, main, gap);
+      if (!path) { path = main.slice(); from = 0; } else from = link(path, from, main, gap, oy);
       gap = false;
     }
     if (strict && ri < rows.length - 1 && path) { carry = path; carryFrom = from; pending.forEach(put); } else flush();
