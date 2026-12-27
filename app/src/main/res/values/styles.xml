@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">#1F2A44</item>
-        <item name="android:colorPrimaryDark">#1F2A44</item>
-        <item name="android:colorAccent">#2440A8</item>
-        <item name="android:statusBarColor">#1F2A44</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
-        <item name="android:windowBackground">@android:color/white</item>
+    <color name="stage">#0A0C0F</color>
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/stage</item>
+        <item name="android:colorPrimaryDark">@color/stage</item>
+        <item name="android:colorAccent">#FF5B2E</item>
+        <item name="android:statusBarColor">@color/stage</item>
+        <item name="android:navigationBarColor">@color/stage</item>
+        <item name="android:windowBackground">@color/stage</item>
+    </style>
+    <style name="AppTheme.Ar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>
