@@ -27,7 +27,7 @@ jobs:
           for v in 1.48.0 1.47.0 1.46.0 1.45.0; do gh release download $v -R google-ar/arcore-android-sdk -p '*mulator*.apk' -D arc && break; done; ls -la arc
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 30
           target: google_apis
           arch: x86_64
           profile: pixel_6
